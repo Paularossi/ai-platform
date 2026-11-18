@@ -186,10 +186,11 @@ class AnthropicProvider(LLMProvider):
                 options["tools"] = [{"name": "submit_decision", "description": "Submit the decision.", "input_schema": schema}]
                 options["tool_choice"] = {"type": "tool", "name": "submit_decision"}
         self._parameters(options)
-        # The SDK requires streaming for large output allowances. Collect the
-        # final message internally; callers still receive one complete response.
+        stream_options = dict(options)
+        if "temperature" in stream_options:
+            stream_options["extra_body"] = {"temperature": stream_options.pop("temperature")}
         with self._get_client().messages.stream(model=model, system=system_prompt,
-                messages=[{"role": "user", "content": user_message}], **options) as stream:
+                messages=[{"role": "user", "content": user_message}], **stream_options) as stream:
             response = stream.get_final_message()
         text = "".join(b.text for b in response.content if b.type == "text")
         if schema is not None and not native:
