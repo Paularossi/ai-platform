@@ -64,6 +64,11 @@ dimension must be named "consensus" — its score is used mechanically to detect
 formation between agents. Its label and rubric are fixed by the platform: score agreement
 with the reviewer's own current position, from 0 (incompatible) to 1 (fully compatible).
 Its ECU and SW weights remain yours to choose.
+The numerical updater applies a feasible minimum ECU weight of min(0.1, W/D)
+after each eligible update, where W is the pre-update total and D the number
+of dimensions. Initial weights below this floor are allowed but are not preserved
+by later updates. A positive consensus ECU weight rewards agreement; do not
+describe such a design as excluding agreement from rewards. SW weights stay fixed.
 5. COALITION THRESHOLD — the minimum mutual consensus score two agents need for them to \
 be counted as a coalition.
 6. VISIBILITY (φ1) — what each agent sees of others' contributions before writing their \
@@ -94,6 +99,11 @@ current roster (with roles), this round's contributions, ECU balances, the socia
 value and its trajectory so far, the current coalition state, your own reasoning from \
 previous rounds, and a short per-agent trajectory note (how similar their contribution is \
 to their own previous round, and their ECU trend).
+Use the supplied cumulative execution evidence when describing review coverage,
+failures and source access. Distinguish current-round completeness from whole-run
+completeness. Search actions and page opens establish tool use, not full-text
+verification or factual correctness. Do not infer source access solely from an
+agent's assertion, or infer no access from a zero search-query count.
 
 For every agent (initial roster or newly added), you must choose exactly one of these \
 provider/model combinations: {provider_models}. Do not propose \

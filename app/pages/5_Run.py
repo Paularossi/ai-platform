@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.call_diagnostics import render_call_diagnostics
+from app.table_frames import search_frame, score_frame
 from core.llm.search import search_suggestions_frame, search_summary
 from core.exports.pdf_export import brief_to_pdf_bytes
 from core.exports.html_export import run_to_html
@@ -96,12 +97,14 @@ def _reasoning_box(label: str, text: str) -> None:
 
 def _render_search_summary(agents, searches, enabled=True):
     rows = search_summary(agents, searches, enabled)
-    st.dataframe(pd.DataFrame([{k: v for k, v in row.items() if k != "Queries"} for row in rows]),
-                 hide_index=True, use_container_width=True)
+    st.dataframe(search_frame(rows),
+                 hide_index=True, width="stretch")
     with st.expander("Search queries"):
         for row in rows:
             st.markdown(f"**{row['Agent']}**")
             st.code("\n".join(row["Queries"]) or "No queries reported", language=None)
+            if row["Opened URLs"]:
+                st.code("Opened pages:\n" + "\n".join(row["Opened URLs"]), language=None)
     st.caption("Counts use provider-reported units. Missing counts are not treated as zero.")
 
 
@@ -136,7 +139,7 @@ def _render_design(design: dict) -> None:
                      "ECU weight": d["weight"], "SW weight": d["sw_weight"]}
                     for d in dims
                 ]),
-                hide_index=True, use_container_width=True,
+                hide_index=True, width="stretch",
                 column_config={"Rubric": st.column_config.TextColumn(width="large")},
             )
 
@@ -165,7 +168,7 @@ def _render_round(round_summary: dict, container) -> None:
                 st.warning(f"{issue['agent']} · {issue['phase']}: {issue['error']}")
             st.markdown("**Contributions:**")
             for name, text in round_summary["contributions"].items():
-                with st.popover(name, use_container_width=True):
+                with st.popover(name, width="stretch"):
                     st.markdown(text)
                     suggestions = search_suggestions_frame(round_summary.get("web_search", {}).get(name, {}))
                     if suggestions:
@@ -177,14 +180,8 @@ def _render_round(round_summary: dict, container) -> None:
             dim_scores = round_summary.get("dimension_scores", {})
             if dim_scores:
                 st.markdown("**Peer review scores** (mean per dimension, 0 to 1):")
-                dim_names = sorted({d for scores in dim_scores.values() for d in scores})
-                rows = []
                 earned = round_summary.get("ecu_earned_this_round", {})
-                for agent, scores in dim_scores.items():
-                    row = {"Agent": agent, **{d: scores.get(d, "-") for d in dim_names}}
-                    row["ECU earned"] = earned.get(agent, "-")
-                    rows.append(row)
-                st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+                st.dataframe(score_frame(dim_scores, earned), hide_index=True, width="stretch")
 
             checks = round_summary.get("peer_review_checks", [])
             if checks:
@@ -264,7 +261,7 @@ def _show_result(result: dict) -> None:
             data=run_to_html(result, cfg, st.session_state.get("az_save_error")).encode("utf-8"),
             file_name=f"agent0_transcript_{timestamp}.html",
             mime="text/html",
-            use_container_width=True,
+            width="stretch",
             help="The complete debate page, including panel, rounds, assessments, brief and expandable API diagnostics.",
         )
     with dl2:
@@ -274,7 +271,7 @@ def _show_result(result: dict) -> None:
             data=pdf_bytes,
             file_name=f"agent0_brief_{timestamp}.pdf",
             mime="application/pdf",
-            use_container_width=True,
+            width="stretch",
         )
     with dl3:
         full_json = json.dumps(result, indent=2, ensure_ascii=False, default=str)
@@ -283,7 +280,7 @@ def _show_result(result: dict) -> None:
             data=full_json.encode(),
             file_name=f"agent0_log_{timestamp}.json",
             mime="application/json",
-            use_container_width=True,
+            width="stretch",
             help="'rounds' holds the readable per-round record; 'debug' holds raw prompts and scores.",
         )
     with dl4:
@@ -292,7 +289,7 @@ def _show_result(result: dict) -> None:
             data=result["final_brief"].encode("utf-8"),
             file_name=f"agent0_section_{timestamp}.tex",
             mime="application/x-tex",
-            use_container_width=True,
+            width="stretch",
             help="Saves the exact final output as UTF-8 text. Request raw LaTeX in the final brief instructions first; this button does not convert or validate it. Compile in Overleaf to check syntax.",
         )
 
@@ -302,12 +299,12 @@ def _show_nav_buttons() -> None:
     st.divider()
     nav1, nav2 = st.columns(2)
     with nav1:
-        if st.button("Run again", use_container_width=True,
+        if st.button("Run again", width="stretch",
                      help="Run the same topic and settings again."):
             st.session_state.pop("az_result", None)
             st.rerun()
     with nav2:
-        if st.button("Start new debate", use_container_width=True, type="primary"):
+        if st.button("Start new debate", width="stretch", type="primary"):
             for key in ("experiment_config", "az_result", "az_topic", "az_brief_instructions", "az_pending_calls", "az_save_error", "shared_document_uploads"):
                 st.session_state.pop(key, None)
             st.switch_page("pages/1_Welcome.py")
@@ -316,7 +313,7 @@ def _show_nav_buttons() -> None:
 # ---------- launch / display ----------
 
 if "az_result" not in st.session_state:
-    launch = st.button("Run debate", type="primary", use_container_width=True)
+    launch = st.button("Run debate", type="primary", width="stretch")
     if not launch:
         if st.session_state.get("az_pending_calls"):
             render_call_diagnostics(st.session_state.az_pending_calls, "previous_attempt")

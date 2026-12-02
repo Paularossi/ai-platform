@@ -427,6 +427,25 @@ def _run_agent_zero_experiment(
             for name in round_contributions}
         context += "\nReview coverage (missing scores are unavailable, not neutral; incomplete coverage is not evidence of agreement):\n" + json.dumps(review_coverage)
         context += "\nReview validation issues:\n" + json.dumps({r.reviewer_name: r.validation_errors for r in round_reviews if r.validation_errors})
+        from core.llm.search import search_summary
+        coverage_history = []
+        for entry in [*round_summaries, {"cycle": cycle, "review_coverage": review_coverage}]:
+            coverage = entry["review_coverage"]
+            expected = sum(v["expected"] * len(v["valid_by_dimension"]) for v in coverage.values())
+            valid = sum(sum(v["valid_by_dimension"].values()) for v in coverage.values())
+            coverage_history.append({"round": entry["cycle"] + 1,
+                                     "expected_dimension_scores": expected,
+                                     "valid_dimension_scores": valid,
+                                     "complete": expected > 0 and valid == expected})
+        source_access = [{"round": c["cycle"] + 1 if c.get("cycle") is not None else "setup",
+                          "phase": c["phase"],
+                          **search_summary([c["agent"]], {c["agent"]: c["web_search"]})[0]}
+                         for c in current_calls() if c.get("web_search")]
+        context += "\nCumulative execution evidence (counts are not evidence of full-text verification):\n" + json.dumps({
+            "review_coverage_by_round": coverage_history,
+            "call_errors": call_errors(current_calls()),
+            "source_access": source_access,
+        }, ensure_ascii=False)
         context += shared_context
         if ledger:
             context += "\nEvaluation definitions and weights used this round:\n" + json.dumps({

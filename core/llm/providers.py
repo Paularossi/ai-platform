@@ -24,8 +24,8 @@ def uses_default_temperature(provider, model):
     if provider == "OpenAI":
         return bool(re.match(r"(?:gpt-[5-9]|o[1-9])", model))
     if provider == "Anthropic":
-        return bool(re.match(r"claude-(?:sonnet|opus|haiku)-[5-9]", model)
-                    or model.startswith(("claude-opus-4-7", "claude-opus-4-8")))
+        # Current Messages API rejects sampling parameters, including for Haiku 4.5.
+        return True
     return provider == "Google" and model.startswith("gemini-3")
 
 
@@ -175,7 +175,8 @@ class AnthropicProvider(LLMProvider):
         options = anthropic_options(model, max_tokens, temperature)
         if self._state.web_search:
             options["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}]
-        native = (uses_default_temperature("Anthropic", model)
+        native = (bool(re.match(r"claude-(?:sonnet|opus|haiku)-[5-9]", model))
+                  or model.startswith(("claude-opus-4-7", "claude-opus-4-8"))
                   or model.startswith(("claude-haiku-4-5", "claude-sonnet-4-5", "claude-sonnet-4-6",
                                        "claude-opus-4-5", "claude-opus-4-6")))
         if schema is not None:
@@ -186,11 +187,8 @@ class AnthropicProvider(LLMProvider):
                 options["tools"] = [{"name": "submit_decision", "description": "Submit the decision.", "input_schema": schema}]
                 options["tool_choice"] = {"type": "tool", "name": "submit_decision"}
         self._parameters(options)
-        stream_options = dict(options)
-        if "temperature" in stream_options:
-            stream_options["extra_body"] = {"temperature": stream_options.pop("temperature")}
         with self._get_client().messages.stream(model=model, system=system_prompt,
-                messages=[{"role": "user", "content": user_message}], **stream_options) as stream:
+                messages=[{"role": "user", "content": user_message}], **options) as stream:
             response = stream.get_final_message()
         text = "".join(b.text for b in response.content if b.type == "text")
         if schema is not None and not native:

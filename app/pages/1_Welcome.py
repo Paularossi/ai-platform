@@ -230,7 +230,7 @@ keys_ready = all(os.environ.get(API_KEY_ENV_VARS[p]) or api_keys.get(p) for p in
 if not keys_ready:
     st.info("Set a key for each provider before starting.")
 
-if st.button("Start debate", type="primary", disabled=not (topic_ready and keys_ready and documents_ready), use_container_width=True):
+if st.button("Start debate", type="primary", disabled=not (topic_ready and keys_ready and documents_ready), width="stretch"):
     for provider, key in api_keys.items():
         if key:
             reset_provider(provider)

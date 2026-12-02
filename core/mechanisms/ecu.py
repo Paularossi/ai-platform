@@ -43,7 +43,7 @@ from itertools import combinations
 from typing import Any
 
 from core.state import PeerReviewOutput
-from core.mechanisms.review_checks import CHECK_RUBRIC, CHECK_EXAMPLE, validate_optional_checks
+from core.mechanisms.review_checks import CHECK_RUBRIC, validate_optional_checks
 
 
 # ---------------------------------------------------------------------------
@@ -247,19 +247,14 @@ class PeerReviewRound:
         if self.review_checks_enabled:
             lines.append(CHECK_RUBRIC)
 
-        example = {d: 0.5 for d in dim_names}
-        if self.review_checks_enabled:
-            example["review_checks"] = CHECK_EXAMPLE
-        example["justification"] = "Brief explanation of the scores."
-        response_example = {"reviews": [{"agent": name, **example} for name in review_targets]}
-        if collect_importance_votes:
-            response_example["importance_votes"] = {d: 100 / len(dim_names) for d in dim_names}
         lines.append(f"The reviews array must contain exactly {len(review_targets)} entries. "
                      "Do not repeat a target or add anyone outside the listed targets.")
-        lines.append("Return JSON with exactly one reviews array entry per listed target, "
-                     "using its exact agent name. The following is a format example only; "
-                     "replace the example judgments with your assessments.")
-        lines.append(json.dumps(response_example, ensure_ascii=False))
+        lines.append("Review these targets exactly once, in this order: "
+                     + ", ".join(review_targets) + ".")
+        lines.append("Return one JSON object with a reviews array containing exactly one "
+                     "entry for each target, using its exact agent name and the fields "
+                     "required by the response schema. Do not start a second pass over "
+                     "the targets or review your own contribution.")
         return "\n".join(lines)
 
     def parse(

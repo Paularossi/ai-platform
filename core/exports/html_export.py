@@ -41,9 +41,11 @@ def _json(value):
 
 def _search_table(agents, searches):
     rows = search_summary(agents, searches)
-    return _table(['Agent', 'Count', 'Unit'], [[r['Agent'], r['Count'], r['Unit']] for r in rows]) + (
+    columns = ['Agent', 'Count', 'Unit', 'Page opens', 'Find calls']
+    return _table(columns, [[r[k] for k in columns] for r in rows]) + (
         '<details><summary>Search queries</summary>' + ''.join('<h4>' + _text(r['Agent']) + '</h4><pre>' +
-        _text('\n'.join(r['Queries']) or 'No queries reported') + '</pre>' for r in rows) + '</details>')
+        _text(('\n'.join(r['Queries']) or 'No queries reported') +
+              ('\nOpened pages:\n' + '\n'.join(r['Opened URLs']) if r['Opened URLs'] else '')) + '</pre>' for r in rows) + '</details>')
 
 
 def run_to_html(result, cfg, save_error=None):

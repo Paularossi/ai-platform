@@ -81,6 +81,13 @@ def search_summary(agents, searches, enabled=True):
                     queries.append(query)
         queries.extend((search.get("grounding_metadata") or {}).get("web_search_queries") or [])
         count = search.get("query_count") if "query_count" in search else search.get("search_calls")
+        actions = [item.get("action") or {} for item in search.get("output", [])
+                   if item.get("type") == "web_search_call"]
+        opens = [a.get("url") for a in actions if a.get("type") == "open_page" and a.get("url")]
+        reported = "output" in search
         rows.append({"Agent": agent, "Count": count if count is not None else ("Not reported" if enabled else "Disabled"),
-                     "Unit": "Queries" if "query_count" in search else "Search calls", "Queries": queries})
+                     "Unit": "Queries" if "query_count" in search else "Search calls", "Queries": queries,
+                     "Page opens": sum(a.get("type") == "open_page" for a in actions) if reported else "Not reported",
+                     "Find calls": sum(a.get("type") == "find_in_page" for a in actions) if reported else "Not reported",
+                     "Opened URLs": opens})
     return rows
