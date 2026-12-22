@@ -28,9 +28,8 @@ from collections.abc import Iterator
 from typing import Any
 
 from core.agent import Agent
-from core.providers import get_provider
 from core.hub import CommunicationHub, ContextPacket
-from core.protocols import RunEvent, build_ecu_info_str
+from core.protocols import RunEvent, finalize_peer_review_round, run_peer_review_for_agent
 from core.state import AgentOutput
 
 
@@ -70,10 +69,6 @@ class CrowdProtocol:
     def run_iter(self, hub: CommunicationHub) -> Iterator[RunEvent]:
 
         for cycle_idx in range(self.max_cycles):
-
-            # Snapshot the official pre-round state. Counterfactual orchestrator
-            # evaluations clone this snapshot so sandbox outputs never enter the
-            # official dialogue history.
 
             # ── Phase 1: simultaneous blind contributions ─────────────────
             # Build all packets from a pre-round snapshot so no agent sees
@@ -128,10 +123,7 @@ class CrowdProtocol:
     ) -> Iterator[RunEvent]:
 
         all_contributions = {o.agent_name: o.contribution for o in round_outputs}
-        item_context = ", ".join(
-            f"{k}: {v}" for k, v in hub.item_data.items()
-
-        )
+        item_context = ", ".join(f"{k}: {v}" for k, v in hub.item_data.items())
         # Collect importance votes when orchestrator is enabled
         collect_votes = self.orchestrator is not None and self.orchestrator.enabled
 
@@ -139,46 +131,10 @@ class CrowdProtocol:
         agent_histories = hub.build_review_history(cycle_idx)
 
         for agent in self.agents:
-            ecu_info = build_ecu_info_str(hub, cycle_idx, agent.name)
-            if self.peer_reviewer.dry_run:
-                review = self.peer_reviewer.parse(
-                    reviewer_name=agent.name,
-                    cycle=cycle_idx,
-                    raw="[dry-run]",
-                    all_contributions=all_contributions,
-                )
-            else:
-                prompt = self.peer_reviewer.build_prompt(
-                    reviewer_name=agent.name,
-                    reviewer_contribution=all_contributions.get(agent.name, ""),
-                    all_contributions=all_contributions,
-                    cycle=cycle_idx,
-                    item_context=item_context,
-                    ecu_info=ecu_info,
-                    reviewer_role=agent.role,
-                    agent_histories=agent_histories,
-                    collect_importance_votes=collect_votes,
-                )
-                try:
-                    pr_kwargs = {"json_mode": True} if agent.provider == "Google" else {}
-                    raw = get_provider(agent.provider).complete(
-                        model=agent.model,
-                        system_prompt="You are a helpful assistant evaluating contributions in a deliberation experiment. Read the evaluation instructions carefully and respond with the requested JSON.",
-                        user_message=prompt,
-                        max_tokens=800,
-                        temperature=agent.temperature,
-                        **pr_kwargs,
-                    )
-                except Exception as exc:
-                    raw = f"[ERROR: {exc}]"
-                hub.log_prompt(cycle_idx, agent.name, "peer_review", prompt=prompt, response=raw)
-                review = self.peer_reviewer.parse(
-                    reviewer_name=agent.name,
-                    cycle=cycle_idx,
-                    raw=raw,
-                    all_contributions=all_contributions,
-                )
-
+            review = run_peer_review_for_agent(
+                agent, hub, cycle_idx, self.peer_reviewer, all_contributions,
+                item_context, agent_histories, collect_votes, self.dry_run or self.peer_reviewer.dry_run,
+            )
             hub.submit_peer_review(review)
             yield RunEvent(
                 kind="peer_review",
@@ -187,28 +143,11 @@ class CrowdProtocol:
                 packet=ref_packet,
             )
 
-        round_reviews = [r for r in hub.peer_review_log if r.cycle == cycle_idx]
-        if self.coalition_tracker:
-            self.coalition_tracker.find_coalition(round_reviews)
-
+        finalize_peer_review_round(
+            hub, cycle_idx, self.coalition_tracker, self.orchestrator,
+            is_final_cycle=cycle_idx >= self.max_cycles - 1,
+        )
         if hub.ledger:
-            hub.compute_ecus_for_round(cycle_idx)
-            hub.ledger.record_social_welfare(cycle_idx, round_reviews)
-
-            if self.orchestrator and self.orchestrator.should_update(
-                cycle_idx, is_final_cycle=cycle_idx >= self.max_cycles - 1
-            ):
-                importance_votes = {
-                    r.reviewer_name: r.importance_votes
-                    for r in round_reviews
-                    if r.importance_votes
-                }
-                self.orchestrator.update(
-                    cycle=cycle_idx,
-                    ledger=hub.ledger,
-                    importance_votes=importance_votes,
-                )
-
             yield RunEvent(
                 kind="ecu_update",
                 cycle=cycle_idx,

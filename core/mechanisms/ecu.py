@@ -1,5 +1,5 @@
 """
-core/ecu.py
+core/mechanisms/ecu.py
 
 ECU mechanism — peer review based.
 
@@ -8,22 +8,20 @@ Components
 
   PeerReviewRound
   ---------------
-  Prompts each agent to score all other agents on the four quality
-  dimensions and report a coalition agreement score (0-1) per peer.
-  Returns a list of PeerReviewOutput objects.
+  Prompts each agent to score peers on the supplied dimensions. Consensus
+  scores, when present, provide coalition agreement. Each parse returns one
+  PeerReviewOutput. DEFAULT_DIMENSIONS are generic/manual fallbacks, not
+  Agent 0 mode's active configuration. Agent 0 validates generated dimensions
+  and enforces its agreement-based consensus rubric before construction.
 
-  ECU formula:
-    ecu_i = sum_q  w_q^ECU * (1/(n-1)) * sum_{j≠i} s_{ji}(q)
+  ECU uses the mean of available valid peer scores separately for each
+  agent and dimension, weighted by ECU weights. A missing dimension leaves
+  the reward unavailable and the balance unchanged. Optional self-assessment
+  blends a valid self-score with the available peer mean using lambda_self.
 
-  Social welfare formula:
-    SW = sum_q w_q^SW * (1/n) * sum_i (1/(n-1)) * sum_{j≠i} s_{ji}(q)
-
-  The SW weights are fixed social-planner valuations. The ECU weights are
-  variable Orchestrator incentives and are the only weights updated by the
-  Orchestrator.
-
-  If self-assessment is enabled, self-scores are included with weight λ:
-    ecu_i = sum_q  w_q * [ λ*s_{ii}(q) + (1/(n-1))*sum_{j≠i} s_{ji}(q) ] / (1 + λ)
+  Social welfare pools available directed scores per dimension with fixed
+  SW weights. If a dimension is entirely missing, SW is unavailable.
+  ECU weights alone are updated by the Orchestrator.
 
   CoalitionTracker
   ----------------
@@ -32,24 +30,28 @@ Components
 
   EcuLedger
   ---------
-  Unchanged — accumulates per-agent ecu balances and records history.
+  Accumulates per-agent ecu balances and records history.
 """
 
 from __future__ import annotations
 
+import math
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import combinations
 from typing import Any
 
 from core.state import PeerReviewOutput
+from core.mechanisms.review_checks import CHECK_RUBRIC, validate_optional_checks
 
 
 # ---------------------------------------------------------------------------
 # Quality dimensions
 # ---------------------------------------------------------------------------
 
+# Generic/manual defaults retained for compatibility. Agent 0 supplies its
+# validated run-specific dimensions, including its fixed consensus rubric.
 DEFAULT_DIMENSIONS: list[dict] = [
     {
         "name": "depth_breadth",
@@ -117,15 +119,13 @@ class PeerReviewRound:
         include_self_assessment: bool = False,
         review_depth: str = "Previous Round",
         dry_run: bool = False,
-        reviewer_provider: str = "OpenAI",
-        reviewer_model: str = "gpt-4o",
+        review_checks_enabled: bool = False,
     ):
         self.dimensions = dimensions or DEFAULT_DIMENSIONS
         self.include_self_assessment = include_self_assessment
         self.review_depth = review_depth
         self.dry_run = dry_run
-        self.reviewer_provider = reviewer_provider
-        self.reviewer_model = reviewer_model
+        self.review_checks_enabled = review_checks_enabled
 
     def build_prompt(
         self,
@@ -244,22 +244,17 @@ class PeerReviewRound:
             )
             lines.append("")
 
-        lines.append("Return your evaluation as a JSON object in this exact format:")
-        lines.append("(Do not include any text before or after the JSON object, and do not wrap it in markdown code fences.)")
-        lines.append("{")
-        for name in review_targets:
-            lines.append(f'  "{name}": {{')
-            for dim in dim_names:
-                lines.append(f'    "{dim}": <score 0.00-1.00>,')
-            lines.append('    "justification": "<one sentence>"')
-            lines.append("  },")
-        if collect_importance_votes:
-            lines.append('  "importance_votes": {')
-            for i, dim in enumerate(dim_names):
-                comma = "," if i < len(dim_names) - 1 else ""
-                lines.append(f'    "{dim}": <integer points>{comma}')
-            lines.append("  }")
-        lines.append("}")
+        if self.review_checks_enabled:
+            lines.append(CHECK_RUBRIC)
+
+        lines.append(f"The reviews array must contain exactly {len(review_targets)} entries. "
+                     "Do not repeat a target or add anyone outside the listed targets.")
+        lines.append("Review these targets exactly once, in this order: "
+                     + ", ".join(review_targets) + ".")
+        lines.append("Return one JSON object with a reviews array containing exactly one "
+                     "entry for each target, using its exact agent name and the fields "
+                     "required by the response schema. Do not start a second pass over "
+                     "the targets or review your own contribution.")
         return "\n".join(lines)
 
     def parse(
@@ -268,9 +263,14 @@ class PeerReviewRound:
         cycle: int,
         raw: str,
         all_contributions: dict[str, Any],
+        strict: bool = False,
     ) -> PeerReviewOutput:
         """
         Parse the agent's raw response into a PeerReviewOutput.
+
+        The dispatcher first converts the API reviews array with
+        unpack_peer_reviews; this parser consumes the resulting target-keyed
+        object. Invalid scores are omitted individually, never imputed.
 
         Coalition scores are derived from the consensus dimension score —
         no separate coalition_agreement field is asked or parsed.
@@ -293,7 +293,8 @@ class PeerReviewRound:
                 cycle=cycle,
                 scores=scores,
                 self_scores=self_scores,
-                coalition_scores={n: 0.5 for n in all_contributions if n != reviewer_name},
+                coalition_scores={n: 0.5 for n in review_targets if n != reviewer_name}
+                    if "consensus" in dim_names else {},
                 justifications={},
                 importance_votes={},
                 raw_response="[dry-run]",
@@ -303,6 +304,8 @@ class PeerReviewRound:
         self_scores: dict[str, float] | None = None
         justifications: dict[str, str] = {}
         importance_votes: dict[str, float] = {}
+        review_checks: dict[str, dict] = {}
+        validation_errors = []
 
         try:
             # Strip markdown fences (```json ... ``` or ``` ... ```)
@@ -314,47 +317,52 @@ class PeerReviewRound:
             # Remove trailing commas before closing braces/brackets
             clean = re.sub(r",(\s*[}\]])", r"\1", clean)
             parsed = json.loads(clean)
+            if not isinstance(parsed, dict):
+                raise ValueError("Peer review must be a JSON object")
 
+            validation_errors.extend(str(issue) for issue in parsed.get("_validation_errors", [])
+                                     if isinstance(issue, str))
             for name in review_targets:
-                if name not in parsed:
+                entry = parsed.get(name)
+                if not isinstance(entry, dict):
+                    validation_errors.append(f"Missing or invalid review for {name}")
                     continue
-                entry = parsed[name]
+                if self.review_checks_enabled:
+                    review_checks[name] = validate_optional_checks(entry.get("review_checks"), all_contributions[name])
                 dim_scores: dict[str, float] = {}
                 for dim in dim_names:
-                    try:
-                        dim_scores[dim] = max(0.0, min(1.0, float(entry.get(dim, 0.5))))
-                    except (ValueError, TypeError):
-                        dim_scores[dim] = 0.5
+                    value = entry.get(dim)
+                    if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1:
+                        dim_scores[dim] = float(value)
+                    else:
+                        validation_errors.append(f"Unavailable score: {name}/{dim}")
 
                 if name == reviewer_name:
                     self_scores = dim_scores
                 else:
-                    scores[name] = dim_scores
+                    if dim_scores:
+                        scores[name] = dim_scores
                     justifications[name] = str(entry.get("justification", ""))
 
-            # Parse importance votes if present
-            if "importance_votes" in parsed and isinstance(parsed["importance_votes"], dict):
-                raw_votes = parsed["importance_votes"]
-                importance_votes = {
-                    d: max(0.0, float(raw_votes.get(d, 0.0)))
-                    for d in dim_names
-                }
-                total = sum(importance_votes.values())
-                if total > 0:
-                    # Normalise to sum exactly 100
-                    importance_votes = {d: v * 100.0 / total for d, v in importance_votes.items()}
-
+            # Vote failure must not erase valid quality assessments.
+            if "importance_votes" in parsed:
+                votes = parsed["importance_votes"]
+                if isinstance(votes, dict) and all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in votes.values()):
+                    values = {d: votes.get(d, 0.0) for d in dim_names}
+                    total = sum(values.values())
+                    if total > 0 and math.isfinite(total):
+                        importance_votes = {d: v * 100.0 / total for d, v in values.items()}
+                if not importance_votes:
+                    validation_errors.append("Importance votes unavailable")
         except Exception as exc:
-            print(f"[PeerReviewRound] Parse error for {reviewer_name}: {exc}")
-            for name in review_targets:
-                if name != reviewer_name:
-                    scores[name] = {d: 0.5 for d in dim_names}
-                    justifications[name] = ""
+            if strict:
+                raise ValueError(f"Invalid peer review: {exc}") from exc
+            validation_errors.append(f"Invalid peer review: {exc}")
 
         # Derive coalition scores from the consensus dimension
         coalition: dict[str, float] = {
-            name: scores[name].get("consensus", 0.5)
-            for name in scores
+            name: scores[name]["consensus"]
+            for name in scores if "consensus" in scores[name]
         }
 
         return PeerReviewOutput(
@@ -365,40 +373,10 @@ class PeerReviewRound:
             coalition_scores=coalition,
             justifications=justifications,
             importance_votes=importance_votes,
+            review_checks=review_checks,
+            validation_errors=validation_errors,
             raw_response=raw,
         )
-
-    # Keep run() as a convenience wrapper that makes the LLM call directly
-    # — used when no Agent object is available (e.g. standalone testing).
-    # In the main protocol flow, the protocol calls agent.call() instead.
-    def run(
-        self,
-        reviewer_name: str,
-        reviewer_contribution: Any,
-        all_contributions: dict[str, Any],
-        cycle: int,
-        item_context: str = "",
-        ecu_info: str = "",
-    ) -> PeerReviewOutput:
-
-        prompt = self.build_prompt(
-            reviewer_name, reviewer_contribution, all_contributions,
-            cycle, item_context, ecu_info,
-        )
-        try:
-            from core.providers import get_provider
-            pr_kwargs = {"json_mode": True} if self.reviewer_provider == "Google" else {}
-            raw = get_provider(self.reviewer_provider).complete(
-                model=self.reviewer_model,
-                system_prompt="You are a helpful assistant evaluating contributions in a deliberation experiment. Read the evaluation instructions carefully and respond with the requested JSON.",
-                user_message=prompt,
-                max_tokens=800,
-                **pr_kwargs,
-            )
-        except Exception as exc:
-            raw = f"[ERROR: {exc}]"
-
-        return self.parse(reviewer_name, cycle, raw, all_contributions)
 
 
 # ---------------------------------------------------------------------------
@@ -439,15 +417,13 @@ class CoalitionTracker:
 
         best: list[str] = []
 
-        # Enumerate all subsets of size ≥ 2 (a coalition requires mutual agreement
-        # between at least two agents; single-agent subsets are meaningless)
+        # Enumerate subsets of size ≥ 2, largest first (a coalition requires mutual agreement between at least two agents). 
+        # The first coalition found is maximal, so stop at the first hit.
         for size in range(n, 1, -1):
-            if size <= len(best):
-                break
-            for subset in _subsets(agents, size):
+            for subset in combinations(agents, size):
                 if self._is_coalition(subset, agree):
-                    if len(subset) > len(best):
-                        best = list(subset)
+                    best = list(subset)
+                    break
             if best:
                 break
 
@@ -456,7 +432,7 @@ class CoalitionTracker:
             "size": len(best),
             "threshold": self.threshold,
             "agreement_matrix": {
-                i: {j: agree.get(i, {}).get(j, 0.0) for j in agents}
+                i: {j: agree.get(i, {}).get(j) for j in agents}
                 for i in agents
             },
         }
@@ -464,15 +440,15 @@ class CoalitionTracker:
         return best
 
     def _is_coalition(
-        self, subset: list[str], agree: dict[str, dict[str, float]]
+        self, subset: tuple[str, ...], agree: dict[str, dict[str, float]]
     ) -> bool:
         for i in subset:
             for j in subset:
                 if i == j:
                     continue
-                if agree.get(i, {}).get(j, 0.0) < self.threshold:
+                if j not in agree.get(i, {}) or agree[i][j] < self.threshold:
                     return False
-                if agree.get(j, {}).get(i, 0.0) < self.threshold:
+                if i not in agree.get(j, {}) or agree[j][i] < self.threshold:
                     return False
         return True
 
@@ -487,29 +463,27 @@ class CoalitionTracker:
         }
 
 
-def _subsets(items: list, size: int):
-    """Yield all subsets of `items` of given size."""
-    yield from combinations(items, size)
-
-
 # ---------------------------------------------------------------------------
-# EcuLedger (unchanged interface, updated formula)
+# EcuLedger
 # ---------------------------------------------------------------------------
 
 @dataclass
 class TurnRecord:
-    """ECU record for one agent in one round."""
+    """
+    ECU record for one agent in one round.
+
+    Round-level social welfare is not duplicated here — it lives once per
+    round in EcuLedger.social_welfare_history (see record_social_welfare).
+    """
     agent_name: str
     cycle: int
     item_id: str
     peer_scores: dict[str, dict[str, float]]  # {reviewer: {dim: score}}
     self_scores: dict[str, float] | None
     aggregated_scores: dict[str, float]        # mean per dimension
-    weights: dict[str, float]                  # legacy alias: ECU weights
     ecu_weights: dict[str, float]
     sw_weights: dict[str, float]
-    social_welfare: float | None
-    ecu_earned: float
+    ecu_earned: float | None
     contribution_preview: str
 
     def to_dict(self) -> dict:
@@ -520,11 +494,9 @@ class TurnRecord:
             "peer_scores": self.peer_scores,
             "self_scores": self.self_scores,
             "aggregated_scores": {k: round(v, 4) for k, v in self.aggregated_scores.items()},
-            "weights": self.weights,
             "ecu_weights": self.ecu_weights,
             "sw_weights": self.sw_weights,
-            "social_welfare": None if self.social_welfare is None else round(self.social_welfare, 4),
-            "ecu_earned": round(self.ecu_earned, 4),
+            "ecu_earned": round(self.ecu_earned, 4) if self.ecu_earned is not None else None,
             "contribution_preview": self.contribution_preview,
         }
 
@@ -537,8 +509,6 @@ class EcuLedger:
     ----------
     agent_names : list[str]
     dimensions : list[dict]
-    weights : dict[str, float]
-        Backward-compatible alias for initial ECU weight vector w^ECU.
     ecu_weights : dict[str, float]
         Variable Orchestrator incentive weights w^ECU used for ECU payouts.
     sw_weights : dict[str, float]
@@ -553,7 +523,6 @@ class EcuLedger:
         self,
         agent_names: list[str],
         dimensions: list[dict] | None = None,
-        weights: dict[str, float] | None = None,
         ecu_weights: dict[str, float] | None = None,
         sw_weights: dict[str, float] | None = None,
         include_self_assessment: bool = False,
@@ -566,10 +535,8 @@ class EcuLedger:
 
         default_weights = {d["name"]: 1.0 for d in self.dimensions}
 
-        # w^ECU: variable incentive weights. `weights` is kept as a legacy alias.
+        # w^ECU: variable incentive weights.
         self.ecu_weights: dict[str, float] = dict(default_weights)
-        if weights:
-            self.ecu_weights.update(weights)
         if ecu_weights:
             self.ecu_weights.update(ecu_weights)
 
@@ -582,6 +549,7 @@ class EcuLedger:
         self._balances: dict[str, float] = {name: 0.0 for name in agent_names}
         self._history: list[TurnRecord] = []
         self._social_welfare_history: list[dict[str, Any]] = []
+        self._noisy_weight_cache: dict[int, dict[str, float]] = {}
 
     def record_from_reviews(
         self,
@@ -590,9 +558,10 @@ class EcuLedger:
         item_id: str,
         contribution: Any,
         reviews: list[PeerReviewOutput],
-    ) -> float:
+    ) -> TurnRecord:
         """
-        Compute and record ecu for agent_name from a round's peer review outputs.
+        Compute and record ecu for agent_name from a round's peer review
+        outputs. Returns the appended TurnRecord.
 
         Implements the ECU formula:
             ecu_i = sum_q w_q^ECU * mean_peer_score_q(i)
@@ -614,89 +583,101 @@ class EcuLedger:
 
         # Aggregate: mean per dimension across peer reviewers
         agg: dict[str, float] = {}
-        n_peers = len(peer_scores)
-
         for dim in self.dim_names:
-            if n_peers > 0:
-                peer_mean = sum(
-                    peer_scores[r].get(dim, 0.5) for r in peer_scores
-                ) / n_peers
-            else:
-                peer_mean = 0.5
-
-            if self.include_self_assessment and self_scores:
-                self_val = self_scores.get(dim, 0.5)
+            values = [v[dim] for v in peer_scores.values() if dim in v
+                      and type(v[dim]) in (int, float) and math.isfinite(v[dim]) and 0 <= v[dim] <= 1]
+            if not values:
+                continue
+            peer_mean = sum(values) / len(values)
+            self_val = (self_scores or {}).get(dim)
+            if (self.include_self_assessment and type(self_val) in (int, float)
+                    and math.isfinite(self_val) and 0 <= self_val <= 1):
                 agg[dim] = (self.lambda_self * self_val + peer_mean) / (1 + self.lambda_self)
             else:
                 agg[dim] = peer_mean
-
-        # ECU_i^(t) = Σ_q w_q^ECU · (1/(n-1))Σ_{j≠i}s_ji^(t)(q)
-        ecu = sum(agg.get(d, 0.0) * self.ecu_weights.get(d, 1.0) for d in self.dim_names)
-
-        sw = self.compute_social_welfare(reviews)
-
-        self._balances[agent_name] = self._balances.get(agent_name, 0.0) + ecu
+        ecu = (sum(agg[d] * self.ecu_weights.get(d, 1.0) for d in self.dim_names)
+               if all(d in agg for d in self.dim_names) else None)
+        if ecu is not None:
+            self._balances[agent_name] = self._balances.get(agent_name, 0.0) + ecu
 
         contrib_str = (
             contribution if isinstance(contribution, str)
             else json.dumps(contribution, ensure_ascii=False)
         )
 
-        self._history.append(TurnRecord(
+        record = TurnRecord(
             agent_name=agent_name,
             cycle=cycle,
             item_id=item_id,
             peer_scores=peer_scores,
             self_scores=self_scores,
             aggregated_scores=agg,
-            weights=dict(self.ecu_weights),
             ecu_weights=dict(self.ecu_weights),
             sw_weights=dict(self.sw_weights),
-            social_welfare=sw,
             ecu_earned=ecu,
             contribution_preview=contrib_str[:120],
-        ))
+        )
+        self._history.append(record)
+        return record
 
-        return ecu
+    def add_agent(self, name: str) -> None:
+        """
+        Register a new agent joining mid-run (Agent 0 mode). Seeds a zero
+        balance; the agent starts earning ECUs from its first peer review.
+        """
+        if name not in self._balances:
+            self._balances[name] = 0.0
 
-    @property
-    def weights(self) -> dict[str, float]:
-        """Backward-compatible alias for variable ECU weights w^ECU."""
-        return self.ecu_weights
+    def noisy_weights_for_cycle(self, cycle: int) -> dict[str, float]:
+        """
+        Return this cycle's noisy (+/-20%) estimate of the ECU weights, under
+        the semi-transparent condition, generating it once and caching it.
 
-    def update_weights(self, new_weights: dict[str, float]) -> None:
+        Weights only change between cycles (at the Orchestrator's update, which
+        happens after peer review), so both the Phase 1 contribution prompt
+        for cycle N and the Phase 2 peer-review prompt for cycle N reference
+        the identical true weight vector. Without caching, each call site
+        (build_context, build_ecu_info_str) independently re-rolled its own
+        random noise, so the same agent could see contradictory numbers for
+        the same true weight within one round. Caching by cycle fixes that -
+        every prompt in a given cycle sees the same estimate, and a fresh
+        estimate is drawn each new cycle (correctly reflecting that the true
+        weight itself may have moved).
+        """
+        if cycle not in self._noisy_weight_cache:
+            import random
+            self._noisy_weight_cache[cycle] = {
+                k: round(v * random.uniform(0.8, 1.2), 2) for k, v in self.ecu_weights.items()
+            }
+        return self._noisy_weight_cache[cycle]
+
+    def update_ecu_weights(self, new_weights: dict[str, float]) -> None:
         """Update variable ECU incentive weights w^ECU."""
         self.ecu_weights.update(new_weights)
 
-    def update_ecu_weights(self, new_weights: dict[str, float]) -> None:
-        """Explicit alias for updating w^ECU."""
-        self.update_weights(new_weights)
-
-    def update_sw_weights(self, new_weights: dict[str, float]) -> None:
-        """Update fixed SW valuation weights manually; the Orchestrator should not call this."""
-        self.sw_weights.update(new_weights)
-
     def mean_peer_scores(self, reviews: list[PeerReviewOutput]) -> dict[str, float]:
         """
-        Compute s̄_q^(t) = (1/n)Σ_i (1/(n-1))Σ_{j≠i}s_ji^(t)(q).
+        Pool available directed reviewer-target scores for each dimension.
 
-        This is the mean peer score for each dimension across all reviewed
-        agents and reviewers in a round.
+        This equals the mean of participant means only with balanced review
+        coverage. Missing reviews can give participants unequal influence.
         """
         by_dim: dict[str, list[float]] = {d: [] for d in self.dim_names}
         for review in reviews:
             for dim_scores in review.scores.values():
                 for dim in self.dim_names:
-                    if dim in dim_scores:
+                    if (dim in dim_scores and type(dim_scores[dim]) in (int, float)
+                            and math.isfinite(dim_scores[dim]) and 0 <= dim_scores[dim] <= 1):
                         by_dim[dim].append(float(dim_scores[dim]))
-        return {dim: (sum(vals) / len(vals) if vals else 0.0) for dim, vals in by_dim.items()}
+        return {dim: sum(vals) / len(vals) for dim, vals in by_dim.items() if vals}
 
-    def compute_social_welfare(self, reviews: list[PeerReviewOutput]) -> float:
+    def compute_social_welfare(self, reviews: list[PeerReviewOutput]) -> float | None:
         """Compute SW^(t) = Σ_q w_q^SW · s̄_q^(t)."""
         means = self.mean_peer_scores(reviews)
-        return sum(self.sw_weights.get(dim, 1.0) * means.get(dim, 0.0) for dim in self.dim_names)
+        return (sum(self.sw_weights.get(dim, 1.0) * means[dim] for dim in self.dim_names)
+                if all(dim in means for dim in self.dim_names) else None)
 
-    def record_social_welfare(self, cycle: int, reviews: list[PeerReviewOutput]) -> float:
+    def record_social_welfare(self, cycle: int, reviews: list[PeerReviewOutput]) -> float | None:
         """Compute and store social welfare for one round."""
         means = self.mean_peer_scores(reviews)
         sw = self.compute_social_welfare(reviews)
@@ -705,7 +686,7 @@ class EcuLedger:
             "mean_peer_scores": {k: round(v, 4) for k, v in means.items()},
             "sw_weights": dict(self.sw_weights),
             "ecu_weights": dict(self.ecu_weights),
-            "social_welfare": round(sw, 4),
+            "social_welfare": round(sw, 4) if sw is not None else None,
         })
         return sw
 
@@ -721,45 +702,12 @@ class EcuLedger:
         """Return the cumulative ECU balance for one agent."""
         return self._balances.get(agent_name, 0.0)
 
-    def last_round_ecu_for(self, agent_name: str) -> float:
-        """
-        Return the ECU earned by an agent in the most recent round.
-
-        Used as a reputation signal: reflects current performance rather than
-        cumulative history, so reputation can rise and fall across rounds.
-        Returns 0.0 if the agent has no recorded history.
-        """
-        agent_records = [r for r in reversed(self._history) if r.agent_name == agent_name]
-        if not agent_records:
-            return 0.0
-        latest_cycle = agent_records[0].cycle
-        cycle_records = [r for r in agent_records if r.cycle == latest_cycle]
-        return sum(r.ecu_earned for r in cycle_records)
-
-    def reputation_scores(self) -> dict[str, float]:
-        """
-        Return {agent_name: last_round_ecu} for all agents.
-
-        Convenience method for passing reputation context into prompts or
-        weighting peer review scores.
-        """
-        return {name: self.last_round_ecu_for(name) for name in self._balances}
-
     @property
     def social_welfare_history(self) -> list[dict[str, Any]]:
         return list(self._social_welfare_history)
 
-    def scores_by_dimension(self) -> dict[str, list[float]]:
-        result: dict[str, list[float]] = {d: [] for d in self.dim_names}
-        for rec in self._history:
-            for dim, score in rec.aggregated_scores.items():
-                if dim in result:
-                    result[dim].append(score)
-        return result
-
     def to_dict(self) -> dict:
         return {
-            "weights": self.ecu_weights,
             "ecu_weights": self.ecu_weights,
             "sw_weights": self.sw_weights,
             "balances": {k: round(v, 4) for k, v in self._balances.items()},

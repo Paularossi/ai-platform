@@ -11,7 +11,6 @@ everything needed to build a runnable experiment item:
     build_ecu_components  → (EcuLedger | None, CoalitionTracker | None, Orchestrator | None)
     build_protocol        → CrowdProtocol | GossipProtocol
     build_hub             → CommunicationHub
-    build_item_data       → dict  (from a DataFrame row + column mapping)
     collect_result        → dict  (serialisable result from a completed hub)
     results_to_df         → pd.DataFrame  (flatten a list of result dicts)
 """
@@ -23,9 +22,9 @@ from typing import Any
 import pandas as pd
 
 from core.agent import Agent
-from core.ecu import CoalitionTracker, DEFAULT_DIMENSIONS, EcuLedger, PeerReviewRound
+from core.mechanisms.ecu import CoalitionTracker, DEFAULT_DIMENSIONS, EcuLedger, PeerReviewRound
 from core.hub import CommunicationHub
-from core.orchestrator import Orchestrator
+from core.mechanisms.orchestrator import Orchestrator
 from core.protocols.crowd import CrowdProtocol
 from core.protocols.gossip import GossipProtocol
 
@@ -43,6 +42,27 @@ def build_agents(cfg: dict) -> list[Agent]:
 # ECU / peer review construction
 # ---------------------------------------------------------------------------
 
+def _resolve_dimensions(dim_configs: list[dict]) -> list[dict]:
+    """
+    Each dimension config supplies its own rubric when present (e.g. Agent 0
+    mode, where dimensions are authored fresh per experiment — including
+    dimension names that don't exist in DEFAULT_DIMENSIONS). If a config
+    omits "rubric" (the manual-mode UI only ever stores name/label/weight/
+    sw_weight, since its dimension picker is drawn from DEFAULT_DIMENSIONS),
+    fall back to the matching DEFAULT_DIMENSIONS entry by name.
+    """
+    defaults_by_name = {d["name"]: d for d in DEFAULT_DIMENSIONS}
+    resolved: list[dict] = []
+    for dd in dim_configs:
+        if dd.get("rubric"):
+            resolved.append(dd)
+        elif dd["name"] in defaults_by_name:
+            resolved.append({**defaults_by_name[dd["name"]], **dd})
+        # else: a named dimension with no rubric and no known default — skip,
+        # nothing to show the reviewer for it.
+    return resolved
+
+
 def build_peer_reviewer(cfg: dict, review_depth: str) -> PeerReviewRound | None:
     """
     Build the shared PeerReviewRound instance (one per experiment, reused across items).
@@ -53,7 +73,7 @@ def build_peer_reviewer(cfg: dict, review_depth: str) -> PeerReviewRound | None:
         return None
 
     dim_configs = ecu_cfg.get("dimensions") or DEFAULT_DIMENSIONS
-    active_dims = [d for d in DEFAULT_DIMENSIONS if d["name"] in {dd["name"] for dd in dim_configs}]
+    active_dims = _resolve_dimensions(dim_configs)
     return PeerReviewRound(
         dimensions=active_dims,
         include_self_assessment=ecu_cfg.get("include_self_assessment", False),
@@ -78,7 +98,7 @@ def build_ecu_components(
     dim_configs = ecu_cfg.get("dimensions") or DEFAULT_DIMENSIONS
     ecu_weights = {d["name"]: float(d.get("weight", 1.0)) for d in dim_configs}
     sw_weights = {d["name"]: float(d.get("sw_weight", 1.0)) for d in dim_configs}
-    active_dims = [d for d in DEFAULT_DIMENSIONS if d["name"] in ecu_weights]
+    active_dims = _resolve_dimensions(dim_configs)
 
     ledger = EcuLedger(
         agent_names=agent_names,
@@ -118,9 +138,9 @@ def build_protocol(
         orchestrator=orchestrator,
         dry_run=dry_run,
     )
-    if setting in ("Simultaneous", "Crowd (parallel)"):
+    if setting == "Simultaneous":
         return CrowdProtocol(agents, cfg, **kwargs)
-    elif setting in ("Sequential", "Gossip (sequential)"):
+    elif setting == "Sequential":
         return GossipProtocol(agents, cfg, **kwargs)
     raise ValueError(f"Unknown protocol setting: '{setting}'")
 
@@ -182,19 +202,35 @@ def collect_result(
 # DataFrame helpers
 # ---------------------------------------------------------------------------
 
-def build_item_data(row: pd.Series, column_mapping: dict) -> dict:
-    """Build the item_data dict from a DataFrame row using the column mapping."""
-    return {
-        field_name: str(row[col_name])
-        for field_name, col_name in column_mapping.items()
-        if col_name and col_name != "- not mapped -" and col_name in row.index
+def _agent_zero_result_row(r: dict) -> dict:
+    """Summarise an Agent 0-mode result (different shape from manual mode) into one row."""
+    rounds = r.get("rounds", [])
+    last = rounds[-1] if rounds else {}
+    row: dict[str, Any] = {
+        "item_id": r["item_id"],
+        "num_turns": r["num_turns"],
+        "ended_reason": r.get("ended_reason"),
+        "num_rounds": len(rounds),
+        "initial_roster_size": len(r.get("initial_roster", [])),
+        "final_roster_size": len(last.get("roster", [])),
     }
+    coalition = last.get("coalition", [])
+    row["coalition_final"] = ", ".join(coalition) if len(coalition) >= 2 else "none"
+    row["coalition_reached"] = len(coalition) >= 2
+    row["social_welfare_final"] = last.get("social_welfare")
+    for agent, bal in r.get("final_ecu_balances", {}).items():
+        row[f"ecu_{agent}"] = round(bal, 4)
+    return row
 
 
 def results_to_df(results: list[dict]) -> pd.DataFrame:
     """Flatten a list of result dicts into a wide DataFrame (one row per item)."""
     rows = []
     for r in results:
+        if r.get("mode") == "agent_zero":
+            rows.append(_agent_zero_result_row(r))
+            continue
+
         row: dict[str, Any] = {
             "item_id": r["item_id"],
             "num_turns": r["num_turns"],
