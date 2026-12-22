@@ -25,7 +25,7 @@ sys.path.insert(0, ".")
 from core.state import AgentOutput, PeerReviewOutput
 from core.hub import CommunicationHub, ContextPacket
 from core.agent import Agent, _build_system_prompt, _build_user_message
-from core.ecu import PeerReviewRound, CoalitionTracker, EcuLedger, DEFAULT_DIMENSIONS
+from core.mechanisms.ecu import PeerReviewRound, CoalitionTracker, EcuLedger, DEFAULT_DIMENSIONS
 from core.protocols.crowd import CrowdProtocol
 
 
@@ -344,7 +344,7 @@ def test_prompt_construction() -> None:
     check("Round-1 message has previous round section", "Previous round" in msg1)
     check("Round-1 message shows peer contributions", "Urban Planner" in msg1)
     check("Round-1 message shows peer review scores", "Peer review scores" in msg1)
-    check("Round-1 message shows ECU earned", "3.30 ecus" in msg1)
+    check("Opaque round-1 message hides ECU earned", "3.30 ecus" not in msg1)
     check("Round-1 message ends with Your turn marker", "Your turn" in msg1)
 
 

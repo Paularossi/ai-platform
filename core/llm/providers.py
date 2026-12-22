@@ -11,29 +11,50 @@ from core.llm.usage import normalize_usage, _plain
 # shared application allowance, thinking and visible output can share this budget
 DEFAULT_OUTPUT_BUDGET = 32768
 
+# The first model is also the fallback for an unrecognized panel model.
 PROVIDER_MODELS = {
-    "OpenAI": ["gpt-6-luna", "gpt-4.1-mini", "gpt-6.1-sol"],
-    "Anthropic": ["claude-sonnet-5-5", "claude-haiku-4-5"],
-    "Google": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    "OpenAI": ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-terra"], # gpt-6.3-astra is quite pricey
+    "Anthropic": ["claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6"], # claude-fable-5-2 is really pricey
+    "Google": ["gemini-4-carbon", "gemini-helium", "gemini-4-neon"],
 }
 PROVIDERS = list(PROVIDER_MODELS)
 API_KEY_ENV_VARS = {"OpenAI": "OPENAI_API_KEY", "Anthropic": "ANTHROPIC_API_KEY", "Google": "GOOGLE_API_KEY"}
 
+# all models have default reasoning set to medium
+NO_REASONING_MODELS = {"gpt-6-luna", "gpt-6.1-terra"}
 
-def uses_default_temperature(provider, model):
+
+def effort_options(provider, model):
+    """Offer the common levels plus explicit non-reasoning where supported."""
+    if model not in PROVIDER_MODELS.get(provider, ()):
+        return ()
+    levels = ("low", "medium", "high")
+    return ("none", *levels) if model in NO_REASONING_MODELS else levels
+
+
+def validate_effort(provider, model, effort):
+    if effort is not None and effort not in effort_options(provider, model):
+        raise ValueError(f"Unsupported reasoning effort {effort!r} for {provider}/{model}")
+
+
+def uses_default_temperature(provider, model, effort=None):
     if provider == "OpenAI":
+        # Only explicit opt-in enables sampling. Older Luna runs omitted it.
+        if model in NO_REASONING_MODELS and effort == "none":
+            return False
         return bool(re.match(r"(?:gpt-[5-9]|o[1-9])", model))
     if provider == "Anthropic":
-        # Current Messages API rejects sampling parameters, including for Haiku 4.5.
+        # Claude 5 rejects sampling parameters.
         return True
-    return provider == "Google" and model.startswith("gemini-3")
+    return provider == "Google" and model.startswith(("gemini-3", "gemini-4-", "gemini-helium"))
 
 
-def openai_options(model, max_tokens, temperature):
+def openai_options(model, max_tokens, temperature, effort=None):
+    validate_effort("OpenAI", model, effort)
     options = {"max_completion_tokens": max_tokens}
     if uses_default_temperature("OpenAI", model):
-        options["reasoning_effort"] = "none" if model.startswith("gpt-6-luna") else "low"
-    else:
+        options["reasoning_effort"] = effort or ("none" if model.startswith("gpt-6-luna") else "low")
+    if not uses_default_temperature("OpenAI", model, effort) and temperature is not None:
         options["temperature"] = temperature
     return options
 
@@ -42,8 +63,10 @@ def effective_output_limit(provider, model, requested):
     """One source for adapter limits and live-check cost previews."""
     floor = 0
     if provider == "Anthropic":
-        floor = 8192 if model.startswith("claude-sonnet-5-5") else (
+        floor = 8192 if model.startswith(("claude-sonnet-5-", "claude-opus-5-", "claude-haiku-5-")) else (
             4096 if model.startswith("claude-haiku-4-5") else 0)
+    elif provider == "Google" and model.startswith(("gemini-4-", "gemini-helium")):
+        floor = DEFAULT_OUTPUT_BUDGET
     elif provider == "Google" and model.startswith("gemini-3"):
         floor = 8192
     return max(requested, floor)
@@ -104,13 +127,13 @@ class LLMProvider:
             raise ValueError(f"Model returned no answer text: stop_reason={reason}. Inspect API call diagnostics.")
 
     @audit_call
-    def complete(self, model, system_prompt, user_message, max_tokens=DEFAULT_OUTPUT_BUDGET, temperature=0.0, json_mode=False, web_search=False):
+    def complete(self, model, system_prompt, user_message, max_tokens=DEFAULT_OUTPUT_BUDGET, temperature=0.0, json_mode=False, web_search=False, effort=None):
         self._state.web_search = bool(web_search)
-        return self._request(model, system_prompt, user_message, max_tokens, temperature, None, json_mode)
+        return self._request(model, system_prompt, user_message, max_tokens, temperature, None, json_mode, effort)
 
     @audit_call
-    def complete_structured(self, model, system_prompt, user_message, schema, max_tokens=DEFAULT_OUTPUT_BUDGET, temperature=0.0):
-        text = self._request(model, system_prompt, user_message, max_tokens, temperature, schema, True)
+    def complete_structured(self, model, system_prompt, user_message, schema, max_tokens=DEFAULT_OUTPUT_BUDGET, temperature=0.0, effort=None):
+        text = self._request(model, system_prompt, user_message, max_tokens, temperature, schema, True, effort)
         parsed = json.loads(text)
         if not isinstance(parsed, dict):
             raise ValueError("Structured response must be a JSON object")
@@ -126,8 +149,8 @@ class OpenAIProvider(LLMProvider):
             self._client = OpenAI()
         return self._client
 
-    def _request(self, model, system_prompt, user_message, max_tokens, temperature, schema, json_mode):
-        options = openai_options(model, max_tokens, temperature)
+    def _request(self, model, system_prompt, user_message, max_tokens, temperature, schema, json_mode, effort=None):
+        options = openai_options(model, max_tokens, temperature, effort)
         if self._state.web_search:
             options["max_output_tokens"] = options.pop("max_completion_tokens")
             if "reasoning_effort" in options:
@@ -171,8 +194,11 @@ class AnthropicProvider(LLMProvider):
             self._client = anthropic.Anthropic()
         return self._client
 
-    def _request(self, model, system_prompt, user_message, max_tokens, temperature, schema, json_mode):
+    def _request(self, model, system_prompt, user_message, max_tokens, temperature, schema, json_mode, effort=None):
+        validate_effort(self.provider, model, effort)
         options = anthropic_options(model, max_tokens, temperature)
+        if effort:
+            options["output_config"] = {"effort": effort}
         if self._state.web_search:
             options["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}]
         native = (bool(re.match(r"claude-(?:sonnet|opus|haiku)-[5-9]", model))
@@ -181,7 +207,7 @@ class AnthropicProvider(LLMProvider):
                                        "claude-opus-4-5", "claude-opus-4-6")))
         if schema is not None:
             if native:
-                options["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+                options.setdefault("output_config", {})["format"] = {"type": "json_schema", "schema": schema}
             else:
                 # older models in saved configurations still support forced tools
                 options["tools"] = [{"name": "submit_decision", "description": "Submit the decision.", "input_schema": schema}]
@@ -217,15 +243,16 @@ class GoogleProvider(LLMProvider):
             self._client = genai.Client()
         return self._client
 
-    def _request(self, model, system_prompt, user_message, max_tokens, temperature, schema, json_mode):
+    def _request(self, model, system_prompt, user_message, max_tokens, temperature, schema, json_mode, effort=None):
+        validate_effort(self.provider, model, effort)
         from google.genai import types
-        # Gemini 3 shares the output cap between reasoning and answer text.
+        # Gemini shares the output cap between reasoning and answer text.
         # A 1500-token cap can end a contribution before any answer is emitted.
         options = {"max_output_tokens": effective_output_limit("Google", model, max_tokens)}
-        if model.startswith("gemini-3"):
+        if uses_default_temperature("Google", model):
             options["thinking_config"] = {"thinking_level":
-                "minimal" if model.startswith("gemini-3.5-flash-lite") else "low"}
-        if not uses_default_temperature("Google", model):
+                effort or ("minimal" if model.startswith("gemini-3.5-flash-lite") else "low")}
+        else:
             options["temperature"] = temperature
         if self._state.web_search:
             options["tools"] = [{"google_search": {}}]

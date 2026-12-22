@@ -21,7 +21,8 @@ if str(ROOT) not in sys.path:
 from dotenv import load_dotenv
 load_dotenv(ROOT / ".env")
 
-from core.llm.providers import API_KEY_ENV_VARS, PROVIDER_MODELS, PROVIDERS, uses_default_temperature, reset_provider
+from core.llm.providers import (API_KEY_ENV_VARS, PROVIDER_MODELS, PROVIDERS,
+                                effort_options, uses_default_temperature, reset_provider)
 
 
 def init_state() -> None:
@@ -29,7 +30,7 @@ def init_state() -> None:
         "az_topic": "",
         "az_brief_instructions": "",
         "az_provider": "Anthropic",
-        "az_model": "claude-sonnet-5-5",
+        "az_model": "claude-sonnet-5-6",
         "az_temperature": 0.0,
         "az_max_rounds": 10,
         "az_review_checks": True,
@@ -151,17 +152,23 @@ with st.container(border=True):
             key="widget_model",
         )
     with c3:
-        st.session_state.az_temperature = st.slider(
-            "Temperature", min_value=0.0, max_value=1.0,
-            value=st.session_state.get("az_temperature", 0.0), step=0.01,
-            help="0 keeps Agent 0's decisions consistent. Higher values add variety. "
-                 "A few models don't support this and will run at their own default.",
-            key="widget_temperature",
-            disabled=uses_default_temperature(st.session_state.az_provider, st.session_state.az_model),
+        provider, model = st.session_state.az_provider, st.session_state.az_model
+        levels = effort_options(provider, model)
+        effort = st.selectbox(
+            "Reasoning effort", [None, *levels],
+            format_func=lambda level: level.title() if level else "Platform default",
+            key=f"az_effort_{model}",
+            help="Applies to Agent 0 only. Higher effort can increase response time and cost.",
         )
-
-        if uses_default_temperature(st.session_state.az_provider, st.session_state.az_model):
-            st.caption("This model uses its default temperature.")
+        default_temperature = uses_default_temperature(provider, model, effort)
+        if default_temperature:
+            st.caption("Select None to adjust temperature." if "none" in levels
+                       else "Temperature is managed by the provider.")
+        else:
+            st.session_state.az_temperature = st.slider(
+                "Temperature", min_value=0.0, max_value=1.0,
+                value=st.session_state.az_temperature, step=0.01, key="widget_temperature",
+            )
 
 st.session_state.az_review_checks = st.checkbox(
     "Include hallucination and risk peer assessments", value=st.session_state.az_review_checks,
@@ -250,7 +257,8 @@ if st.button("Start debate", type="primary", disabled=not (topic_ready and keys_
             "web_search_enabled": bool(st.session_state.az_setup_search),
             "provider": st.session_state.az_provider,
             "model": st.session_state.az_model,
-            "temperature": float(st.session_state.get("az_temperature", 0.0)),
+            "effort": effort,
+            "temperature": None if default_temperature else float(st.session_state.az_temperature),
             "review_checks_enabled": bool(st.session_state.az_review_checks),
             "max_rounds": int(st.session_state.az_max_rounds),
             "max_agents": int(st.session_state.az_max_agents),

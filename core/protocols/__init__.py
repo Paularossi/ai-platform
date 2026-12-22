@@ -111,6 +111,7 @@ def run_peer_review_for_agent(
             user_message=prompt,
             max_tokens=max_tokens,
             temperature=agent.temperature,
+            effort=agent.effort,
         )
         try:
             parsed = unpack_peer_reviews(parsed, targets, collect_importance_votes)

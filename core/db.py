@@ -257,7 +257,8 @@ def save_experiment(result: dict[str, Any], cfg: dict[str, Any], debate_id: int 
                     debate_id, topic,
                     az_cfg.get("provider"),
                     az_cfg.get("model"),
-                    (None if uses_default_temperature(az_cfg.get("provider", ""), az_cfg.get("model", ""))
+                    (None if uses_default_temperature(az_cfg.get("provider", ""), az_cfg.get("model", ""),
+                                                     az_cfg.get("effort"))
                      else az_cfg.get("temperature")),
                     az_cfg.get("max_rounds"),
                     az_cfg.get("max_agents"),

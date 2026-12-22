@@ -454,21 +454,23 @@ class AgentZero:
     def __init__(
         self,
         provider: str = "Anthropic",
-        model: str = "claude-sonnet-5-5",
+        model: str = "claude-sonnet-5-6",
         max_agents: int = 6,
         dry_run: bool = False,
         temperature: float = 0.0,
+        effort: str | None = None,
     ):
         self.provider = provider
         self.model = model
         self.max_agents = max_agents
         self.dry_run = dry_run
         self.temperature = temperature
+        self.effort = effort
         self.cycle: int | None = None
 
     def _complete_structured(self, phase, **kwargs):
         return invoke(get_provider(self.provider), "complete_structured", "Agent0",
-                      f"agent_zero_{phase}", self.cycle, **kwargs)
+                      f"agent_zero_{phase}", self.cycle, effort=self.effort, **kwargs)
 
     # ------------------------------------------------------------------
     def initialize(self, topic: str, brief_instructions: str = "", shared_evidence: str = "") -> dict:

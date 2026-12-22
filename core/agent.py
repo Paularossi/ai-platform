@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from core.llm.providers import DEFAULT_OUTPUT_BUDGET
+from core.llm.providers import DEFAULT_OUTPUT_BUDGET, effort_options
 from core.llm.call_log import invoke
 from core.hub import ContextPacket
 from core.state import AgentOutput
@@ -212,6 +212,8 @@ class Agent:
         self.name: str = config.get("name", "Agent")
         self.provider: str = config.get("provider", "OpenAI")
         self.model: str = config.get("model", "gpt-4o")
+        # Older saved models may not support an effort parameter.
+        self.effort = "medium" if "medium" in effort_options(self.provider, self.model) else None
         self.temperature: float = float(config.get("temperature", 0.0))
 
         # Resolve effective role: if the dropdown says "Custom", use the
@@ -280,6 +282,7 @@ class Agent:
                 # Allow drafting and reasoning beyond short position statements.
                 max_tokens=DEFAULT_OUTPUT_BUDGET,
                 temperature=self.temperature,
+                effort=self.effort,
                 **({"web_search": True} if self._web_search else {}),
             )
         except Exception as exc:
