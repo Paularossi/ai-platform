@@ -1,8 +1,15 @@
-"""Main entry point - navigation router and shared styling."""
+"""Streamlit entry point for the ACL study."""
+
+import sys
+from pathlib import Path
 
 import streamlit as st
 
-st.set_page_config(page_title="OMAS Deliberation", page_icon=":material/balance:", layout="wide")
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+st.set_page_config(page_title="ACL 2027 | Deliberation", page_icon=":material/balance:", layout="wide")
 
 st.markdown(
     """
@@ -51,12 +58,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-pg = st.navigation([
-    st.Page("pages/1_Welcome.py", title="Setup", icon=":material/tune:", default=True),
-    st.Page("pages/5_Run.py", title="Debate", icon=":material/forum:"),
-    st.Page("pages/6_History.py", title="History", icon=":material/history:"),
-], position="sidebar")
-pg.run()
+from experiments.acl.streamlit_app import main
 
-# TODO:
-# - show progress bar for deliberation?
+st.navigation([st.Page(main, title="ACL experiments", default=True)], position="hidden").run()

@@ -1,5 +1,7 @@
 # Multi-Agent Deliberation Platform
 
+**ACL branch.** Run `streamlit run app/Main.py` for the [single-round ACL study](experiments/acl/README.md). The sections below describe the original platform on `main`.
+
 A Streamlit app and command-line runner for structured debates between language models. The platform implements the OMAS (Orchestrated Multi-Agent System) framework from *Orchestration of Multi-Agent Systems as a Mechanism Design Problem*.
 
 ## Project structure
