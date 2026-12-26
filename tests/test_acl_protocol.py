@@ -7,6 +7,23 @@ from experiments.acl.protocol import load_config, pack_text, run_one, validate_r
 
 
 class ACLProtocolTests(unittest.TestCase):
+    def test_soft_limits(self):
+        cfg = load_config()
+        client = Mock()
+        client.complete.side_effect = ["Action: pilot\n" + "x " * 398] * 5 + [
+            "Action: defer\n" + "x " * 399] * 5 + ["brief " * 501]
+        client.complete_structured.side_effect = lambda **kw: {"reviews": [
+            dict(target=t, justification="reason " * 151, scores=dict.fromkeys(cfg["criteria"], 0.5))
+            for t in json.loads(kw["user_message"])["targets"]]}
+        out = run_one("M1", "E0", client=client, rounds=2)
+        self.assertEqual(out["over_limit"]["statements"], [])
+        self.assertEqual(len(out["over_limit"]["revisions"]), 5)
+        self.assertTrue(all(r["over_limit"] for r in out["reviews"]))
+        self.assertTrue(out["brief_over_limit"])
+        self.assertEqual(len(out["brief"].split()), 501)
+        for call, limit in zip(client.method_calls, [400]*5 + [150]*5 + [400]*5 + [500]):
+            self.assertIn(f"{limit} words", call.kwargs["system_prompt"])
+
     def test_conditions(self):
         cfg = load_config()
         self.assertEqual(len(cfg["assignments"]) * len(cfg["evidence"]) * cfg["repetitions"], 180)
