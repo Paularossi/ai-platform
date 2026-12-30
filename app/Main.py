@@ -58,6 +58,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-from experiments.acl.streamlit_app import main
+from experiments.acl.runner.streamlit_app import main
 
 st.navigation([st.Page(main, title="ACL experiments", default=True)], position="hidden").run()

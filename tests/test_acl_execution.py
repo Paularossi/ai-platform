@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
-from experiments.acl import acl_batch, execution
+from experiments.acl.runner import acl_batch, execution
 
 
 class ExecutionTests(unittest.TestCase):

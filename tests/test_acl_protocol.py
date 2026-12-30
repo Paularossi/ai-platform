@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from experiments.acl.protocol import load_config, pack_text, run_one, validate_reviews
+from experiments.acl.runner.protocol import load_config, pack_text, run_one, validate_reviews
 
 
 class ACLProtocolTests(unittest.TestCase):

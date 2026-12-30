@@ -9,7 +9,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
@@ -17,9 +17,9 @@ from dotenv import load_dotenv
 from core.llm.call_log import collect_calls
 from core.llm.providers import API_KEY_ENV_VARS
 from core.llm.usage import aggregate_model_usage
-from experiments.acl.protocol import REVISION, load_config, pack_text, run_one, validate_reviews
+from experiments.acl.runner.protocol import REVISION, load_config, pack_text, run_one, validate_reviews
 
-STUDY_DIR = Path(__file__).resolve().parent
+STUDY_DIR = Path(__file__).resolve().parents[1]
 SEED = 2027
 
 
@@ -68,7 +68,7 @@ def pending_runs(cfg, mode, assignment=None, condition=None, output=None, rounds
     if reverse_judges:
         if rounds != "both" or fresh:
             raise ValueError("Use --reverse-judges with --rounds both and without --fresh")
-        from experiments.acl.reverse_judges import pending_reversed
+        from experiments.acl.runner.reverse_judges import pending_reversed
         yield from pending_reversed(cfg, mode, output, assignment, condition)
         return
     def matches(m):
@@ -303,7 +303,7 @@ def run_batch(mode, *, assignment=None, condition=None, limit=None, live=False, 
         for cell, _ in pending:
             rid, m, _condition = cell
             if measure:
-                from experiments.acl.measure_batch import run as score
+                from experiments.acl.runner.measure_batch import run as score
                 for role, family in cfg["assignments"][m].items():
                     if reverse_judges and role == "panel_writer":
                         continue
@@ -312,7 +312,7 @@ def run_batch(mode, *, assignment=None, condition=None, limit=None, live=False, 
                         raise ValueError(f"Missing {key}")
             stages = (1, 2) if rounds == "both" else (rounds,)
             if reverse_judges:
-                from experiments.acl.reverse_judges import plan
+                from experiments.acl.runner.reverse_judges import plan
                 plan(folder, cell, cfg, expected, write=True)
                 print(rid, "Reusing both briefs", flush=True)
             for stage in (() if reverse_judges else stages):

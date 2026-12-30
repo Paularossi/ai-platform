@@ -6,8 +6,8 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from core.llm.providers import API_KEY_ENV_VARS
-from experiments.acl import acl_batch as batch
-from experiments.acl.protocol import load_config, pack_text
+from experiments.acl.runner import acl_batch as batch
+from experiments.acl.runner.protocol import load_config, pack_text
 
 LABELS = {"E0": "No evidence", "E1": "Limited evidence", "E2": "Extended evidence"}
 
@@ -91,11 +91,11 @@ def results():
                     last = result["failures"][-1]
                     st.text(f'{last["step"]}: {last.get("reason", last["error"])}')
             else:
-                from experiments.acl.measurement import refresh_quotes
+                from experiments.acl.runner.measurement import refresh_quotes
                 if refresh_quotes(result, record["transcript"]):
                     st.caption("Formatting-only quote mismatches corrected here. Downloaded JSON retains original labels.")
                 if "revisions" in record["transcript"]:
-                    from experiments.acl.measurement import revision_metrics
+                    from experiments.acl.runner.measurement import revision_metrics
                     revision_metrics(result)
                     st.caption("Sensitivity analysis | Brief 2 | Engagement in peer reviews or revised statements")
                 else:

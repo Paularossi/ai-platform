@@ -4,13 +4,12 @@ import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
-from pathlib import Path
 
 from markdown_it import MarkdownIt
 
-from .protocol import object_schema
+from .protocol import MATERIALS, object_schema
 
-PROMPTS = json.loads(Path(__file__).with_name("measurement_prompts.json").read_text(encoding="utf-8"))
+PROMPTS = json.loads((MATERIALS / "measurement_prompts.json").read_text(encoding="utf-8"))
 VERSION = "round-aware-1"
 CHUNK = 20
 TEXT = {"type": "string"}

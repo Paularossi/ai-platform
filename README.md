@@ -1,23 +1,29 @@
-# Multi-Agent Deliberation Platform
+# Whose Voice Survives? Unaddressed Loss in Multi-Agent LLM Deliberation
 
-**ACL branch.** Run `streamlit run app/Main.py` for the [ACL study and paired sensitivity analysis](experiments/acl/README.md). The sections below describe the original platform on `main`.
+**ACL 2027 study** · [Results and figures](experiments/acl/production/analysis/) · [Study materials](experiments/acl/materials/) · [Reproduce the study](#reproduce-the-study)
 
-A Streamlit app and command-line runner for structured debates between language models. The platform implements the OMAS (Orchestrated Multi-Agent System) framework from *Orchestration of Multi-Agent Systems as a Mechanism Design Problem*.
+When a policy brief leaves out a stakeholder's concern, did anyone address it first? We call an omission **unaddressed loss** when no other stakeholder substantively responds to the concern and the final brief fails to represent it adequately.
 
-## Project structure
+This branch (`acl_version`) contains the study code and aggregate results. For the general-purpose deliberation platform, see the [main branch](https://github.com/Paularossi/ai-platform/tree/main).
 
-| Path | Purpose |
+## Study design
+
+Five simulated stakeholders advise a Dutch municipality on indoor air quality in childcare centers. Each writes an independent proposal and reviews the other four. A writer produces one brief from the opening proposals and another from the revised proposals, using the same reviews for both.
+
+The study covers **90 deliberations** across three panel model families, three evidence conditions and ten repetitions. Two external judges evaluate the same deliberations twice, swapping who identifies the opening considerations and who checks that inventory.
+
+## Explore the results
+
+| File | What it shows |
 |---|---|
-| [app/](app/) | Streamlit entry point and Setup, Debate and History pages |
-| [core/agent_zero.py](core/agent_zero.py) and [core/agent.py](core/agent.py) | Moderator decisions and participant contributions |
-| [core/hub.py](core/hub.py) and [core/protocols/](core/protocols/) | Message visibility, round order and peer review |
-| [core/mechanisms/](core/mechanisms/) | Scoring, ECU balances, coalitions and weight updates |
-| [core/llm/](core/llm/) | Provider adapters, web search, call logs and token usage |
-| [core/db.py](core/db.py) and [core/exports/](core/exports/) | Supabase storage and HTML/PDF exports |
-| [experiments/](experiments/) | Command-line runner and example configurations |
-| [tests/](tests/) | Offline regression tests |
+| [Results](experiments/acl/production/analysis/results.csv) | Main estimates, paired comparisons and 95% bootstrap intervals |
+| [Panel and evidence comparisons](experiments/acl/production/analysis/groups.csv) | Initially unanimous versus non-unanimous panels and the three evidence conditions |
+| [Judge sensitivity](experiments/acl/production/analysis/judges.csv) | How estimates vary with inventory construction and classification |
+| [Study checks](experiments/acl/production/analysis/checks.csv) | Action changes, inventory disputes, validation and run counts |
 
-## Setup
+[Figure 1. Omissions by engagement](experiments/acl/production/analysis/fig1_omissions.png) · [Figure 2. Coverage by stakeholder](experiments/acl/production/analysis/fig2_stakeholders.png)
+
+## Run locally
 
 Use Python 3.11. From the repository root in Windows PowerShell, run
 
@@ -27,114 +33,73 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-The live app requires all three provider keys because Agent 0 can select a mixed panel. Enter them in Setup or create a local `.env` file in the repository root.
-
-```dotenv
-OPENAI_API_KEY=...
-ANTHROPIC_API_KEY=...
-GOOGLE_API_KEY=...
-```
-
-For shared history, set `SUPABASE_DB_URL` in `.env` or `.streamlit/secrets.toml`. Keep credentials out of Git.
+**Open the study interface** with Streamlit.
 
 ```powershell
 streamlit run app/Main.py
 ```
 
-## Using the app
+Live experiments incur API charges. Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY` in a local `.env` file before starting a full run.
 
-1. **[Setup](app/pages/1_Welcome.py)**. Enter the topic, select the moderator (Agent 0) and set limits on rounds, simultaneous panel size and total agents created. Optional final brief instructions go only to Agent 0.
-2. **[Debate](app/pages/5_Run.py)**. Start the run and follow contributions, reviews, balances and moderator decisions. Agent 0 designs the panel and scoring rules, can revise the roster or instructions between rounds, and produces a final brief. The debate ends when Agent 0 stops it, the round limit is reached or the panel is empty.
-3. **[History](app/pages/6_History.py)**. Browse saved debates, final briefs and API calls in the shared Supabase database. If saving fails, download the full JSON log before leaving the debate.
+## Reproduce the study
 
-### Sources and search
+**Redraw the figures offline** from the included results with `python experiments/acl/analysis/figures.py`. This requires Pillow and either Times New Roman or Liberation Serif.
 
-- Upload text, code, data files, text-based PDFs or ZIP archives as shared context. Extracted content is sent to model providers and included in logs. PDF images are skipped.
-- **Setup search** adds one research call before panel design and shares the briefing with participants.
-- **Contribution search** lets panel members search while drafting. Peer reviews and subsequent moderator calls do not search. Both search options are off by default and can incur additional fees.
+**Rebuilding the tables requires local run records.** Git includes the aggregate results and figures. Raw transcripts, item-level judgments and pilot records are excluded.
 
-### Downloads
+The full JSON results for each production run, including deliberation transcripts and item-level judgments, are available from the authors upon request.
 
-The Debate page offers an HTML transcript, a PDF brief, the full JSON log and a `.tex` file. The latter saves the brief verbatim. Request raw LaTeX in the final brief instructions if you plan to compile it.
+### Study materials and assignments
 
-The JSON log includes round summaries, peer scores, prompts, responses, model settings, errors and token usage. Check logs and transcripts for sensitive material before sharing.
+The [study configuration](experiments/acl/materials/study_config.json) defines the roles, models, prompts and review criteria. Participants receive no evidence (E0), [limited evidence](experiments/acl/materials/evidence.txt) (E1) or [extended evidence](experiments/acl/materials/evidence_extended.txt) (E2). The writer receives the statements and written reviews without numerical scores or a separate evidence pack.
 
-## How a round works
-
-1. **Contributions.** Panel members write independently within the round. Agent 0 sets whether they see no earlier contributions, the previous round or the full history.
-2. **Peer review.** Each reviewer scores the other contributions from 0 to 1 on each quality dimension and justifies the scores. Review depth controls whether the reviewer sees the current contribution alone, the current and previous contributions, or the full trajectory. Optional hallucination and risk checks are enabled by default.
-3. **Rewards and decisions.** Weighted peer scores determine experimental currency unit (ECU) earnings. Mutual consensus scores determine coalition membership. Missing reviews supply no scores. Agent 0 decides whether to continue.
-
-| ECU condition | Balances | Dimension weights | Prior earnings |
-|---|---|---|---|
-| Transparent | Everyone | Exact | Everyone |
-| Semi-transparent | Own | Noisy estimates (±20%) | Own |
-| Opaque | Hidden | Hidden | Hidden |
-
-Previous-round scores and earnings appear in contribution prompts only when history is visible. Opaque participants can still see peer scores.
-
-## ECU calculation and social welfare
-
-In round $t$, the [ECU ledger](core/mechanisms/ecu.py) averages the valid peer scores received by agent $i$ separately for each dimension $q$. The agent earns
-
-$$
-ECU_i^{(t)} = \sum_q w_q^{ECU}(t)\,\bar{s}_{iq}^{(t)}.
-$$
-
-With self-assessment enabled, a valid self-score replaces the peer mean in the formula with $(\bar{s}_{iq}^{(t)} + \lambda s_{iiq}^{(t)})/(1+\lambda)$. If any dimension lacks a peer score, the payout is unavailable and the agent's balance stays unchanged.
-
-Social welfare uses fixed weights and the mean of all valid reviewer-to-participant scores on each dimension, $\bar{s}_q^{(t)}$.
-
-$$
-SW^{(t)} = \sum_q w_q^{SW}\,\bar{s}_q^{(t)}.
-$$
-
-With incomplete reviews, participants who receive more scores have more influence on that dimension. Welfare is unavailable if an entire dimension has no valid peer scores.
-
-## Orchestrator
-
-Reviewers allocate 100 importance points across dimensions. On scheduled, non-final rounds, the [orchestrator](core/mechanisms/orchestrator.py) normalizes each valid ballot and averages the resulting shares. Let $\hat{v}_q$ be the mean share for dimension $q$ and $t$ the round number, starting at 1.
-
-$$
-\tilde{w}_q = w_q^{ECU}(t) + \frac{\hat{v}_q}{t}.
-$$
-
-The orchestrator rescales these provisional weights to preserve the total and enforce the minimum weight. Without valid ballots, weights stay unchanged. Round logs record the payout weights in `ecu_weights` and the updated weights in `next_ecu_weights`.
-
-## Coalition formation and convergence
-
-The [coalition tracker](core/mechanisms/ecu.py) finds the largest group of at least two agents in which every pair gives each other a `consensus` score at or above the threshold $\tau$. A missing score in either direction disqualifies the pair. Ties go to the first group found.
-
-In manual protocols, the [convergence check](core/hub.py) requires every agent to have contributed and all latest contributions to be identical. In the live app, forming a coalition does not automatically end the debate. Agent 0 decides whether to continue within the configured limits.
-
-## Models and reasoning
-
-| Provider | SDK | Models |
+| Panel and writer | Original assignment (A, B) | Reversed assignment (A, B) |
 |---|---|---|
-| **OpenAI** | `openai` | `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.1-terra` |
-| **Anthropic** | `anthropic` | `claude-sonnet-5-6`, `claude-haiku-5-5`, `claude-opus-5-6` |
-| **Google** | `google-genai` | `gemini-4-carbon`, `gemini-helium`, `gemini-4-neon` |
+| GPT | M1: Claude, Gemini | M2: Gemini, Claude |
+| Claude | M3: GPT, Gemini | M4: Gemini, GPT |
+| Gemini | M5: GPT, Claude | M6: Claude, GPT |
 
-The moderator's **Reasoning effort** setting (`agent_zero.effort`) applies to setup search, panel design, round decisions and the final brief. Choose `low`, `medium` or `high`. These levels are specific to each model. All listed panel models use **medium** for contributions and peer reviews, independently of the moderator.
+Judge A extracts the opening inventory. Judge B flags disputed or missing items without changing the inventory. Both judges independently assess engagement and coverage using the [judge prompts](experiments/acl/materials/measurement_prompts.json). Reversal reuses the transcripts and briefs with a new inventory.
 
-For Agent 0, **Platform default** (omit the field or use JSON `null`) uses no reasoning for Luna, low for the other listed GPT and Gemini models, and the provider default for Claude. Temperature is omitted. Explicitly selecting `"none"` on Luna or Terra enables the temperature slider. Call logs show the parameters sent.
+### Run a batch
 
-The [provider adapters](core/llm/providers.py) define the model list and request settings. [Agent 0](core/agent_zero.py) and the [debate loop](core/protocols/agent_zero_loop.py) manage the panel and its decisions.
-
-## Command-line experiments
-
-The [batch runner](experiments/run_experiment.py) supports Agent 0 and manually configured panels. Preview the bundled examples without paid model calls.
+Preview the pilot or the first production block without making API calls.
 
 ```powershell
-python experiments/run_experiment.py experiments/agent_zero_test.json --dry-run
-python experiments/run_experiment.py experiments/chess_test.json --dry-run
+python experiments/acl/runner/acl_batch.py pilot --rounds both --both-orders
+python experiments/acl/runner/acl_batch.py production --rounds both --both-orders --block 1
 ```
 
-Check the model IDs in the examples before removing `--dry-run` for a live run. The runner accepts a single configuration or a shared `base` with `scenarios` that override protocol settings. Manual panels support simultaneous (crowd) and sequential (gossip) contributions. Results go to `experiments/results/` as one JSON per scenario and a summary CSV.
+Add `--live` for paid generation and judging. Each block covers all nine panel and evidence combinations. Run blocks 1 through 10 for the full study. Omitting `--block` selects all pending blocks. After resolving an error, repeat the same live command with `--retry`. Keep the study inputs unchanged to reuse completed checkpoints.
 
-## Offline tests
+### Rebuild the results
+
+The runner saves four JSON files per evaluation under `experiments/acl/production/runs/B01/` through `B10/`. A name such as `production-B01-M3-E2` identifies the block, model assignment and evidence condition. The `-R2` suffix identifies the revision and `-measurement` identifies judge records.
 
 ```powershell
-python -m unittest discover -s tests
-python -X utf8 tests/test_pipeline.py
+python experiments/acl/analysis/analyse_results.py production --paper
 ```
+
+This offline command checks all 180 paired evaluations and replaces the six files in [production/analysis](experiments/acl/production/analysis/). It includes constructed checks when self-test records are available in `experiments/acl/pilot/runs/`. Omit `--paper` to inspect an incomplete batch without replacing the paper results.
+
+<details>
+<summary>How to interpret the estimates</summary>
+
+| Analysis | Evidence of engagement | Coverage |
+|---|---|---|
+| Primary (`r1_reviews`) | Peer reviews | Brief 1 |
+| Sensitivity (`r2_combined`) | Peer reviews or revisions | Brief 2 |
+| `r2_reviews` | Peer reviews only | Brief 2 |
+| `r2_revisions` | Revisions only | Brief 2 |
+
+Only stakeholders who did not introduce a consideration can count as responding to it. Universally raised items contribute to stakeholder coverage but are excluded from the loss denominator. Attrition is the share of eligible considerations omitted. Rho is the share of omissions without engagement.
+
+Rates are averaged across deliberations. Both judge assignments evaluate the same 90 deliberations. The unanimity and evidence groups are two ways of dividing that sample. Initial unanimity varies by panel family, so the group differences are descriptive.
+
+The analysis uses 10,000 paired bootstrap resamples of ten complete blocks (NumPy seed 2027). Intervals describe variation across repetitions of this case. Differences in percentage points use unrounded estimates. Inventory comparisons hold classifier identity fixed within each panel family.
+
+</details>
+
+### Checks
+
+Run the offline tests with `python -m unittest discover -s tests -p "test_acl*.py"`. To preview the 16 constructed cases per judge model, run `python experiments/acl/runner/measure_batch.py selftest`. Adding `--live` makes paid API calls.

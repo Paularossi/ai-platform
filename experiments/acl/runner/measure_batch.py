@@ -7,19 +7,19 @@ from pathlib import Path
 import sys
 from threading import Lock, local
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from dotenv import load_dotenv
 from core.llm.call_log import collect_calls
-from experiments.acl.execution import invoke_with_retry
+from experiments.acl.runner.execution import invoke_with_retry
 from core.llm.providers import API_KEY_ENV_VARS, get_provider
 from core.llm.usage import aggregate_model_usage
-from experiments.acl.acl_batch import analysis_dir, run_dir, run_files, runs_dir, replace_output, compact, digest, save, schedule
-from experiments.acl.measurement import (CHUNK, PROMPTS, SCHEMAS, VERSION, RetryableResponseError, measure, require, revision_metrics, refresh_quotes,
+from experiments.acl.runner.acl_batch import analysis_dir, run_dir, run_files, runs_dir, replace_output, compact, digest, save, schedule
+from experiments.acl.runner.measurement import (CHUNK, PROMPTS, SCHEMAS, VERSION, RetryableResponseError, measure, require, revision_metrics, refresh_quotes,
                                          validate_shape)
-from experiments.acl.protocol import encode, load_config, validate_reviews
+from experiments.acl.runner.protocol import encode, load_config, validate_reviews
 
 
 VALIDATION_RETRIES = 2
@@ -262,7 +262,7 @@ def run(mode, *, live=False, retry=False, limit=None, run_id=None, folder=None, 
             continue
         check_run(record, cell, cfg)
         if record.get("reused_from"):
-            from experiments.acl.reverse_judges import validate_reuse
+            from experiments.acl.runner.reverse_judges import validate_reuse
             validate_reuse(folder, record, cfg)
         if rounds == 2:
             require(set(record["transcript"].get("revisions", {})) == set(record["transcript"]["statements"]),
@@ -317,7 +317,7 @@ def main():
     if args.live:
         load_dotenv(ROOT / ".env")
     if args.mode == "selftest":
-        from experiments.acl.measurement_checks import selftest
+        from experiments.acl.runner.measurement_checks import selftest
         if args.run_id or args.limit or args.retry:
             parser.error("Selftest accepts --provider and --live only")
         selftest(args.provider, args.live)

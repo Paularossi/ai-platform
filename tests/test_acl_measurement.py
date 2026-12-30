@@ -7,14 +7,13 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from core.llm.providers import LLMProvider
-from experiments.acl.acl_batch import snapshot
-from experiments.acl.measure_batch import run, read
-from experiments.acl.measurement import (agreement, inventory, rates, validate_labels,
+from experiments.acl.runner.acl_batch import snapshot
+from experiments.acl.runner.measure_batch import run, read
+from experiments.acl.runner.measurement import (agreement, inventory, rates, validate_labels,
                                          validate_shape, PROMPTS, SCHEMAS)
-from experiments.acl.measurement_checks import cases
-from experiments.acl.protocol import load_config
-from experiments.acl.diversity import vendi
-from experiments.acl.measurement import code
+from experiments.acl.runner.measurement_checks import cases
+from experiments.acl.runner.protocol import load_config
+from experiments.acl.runner.measurement import code
 
 RID = "pilot-B01-M1-E0"
 
@@ -71,7 +70,7 @@ class MeasurementTests(unittest.TestCase):
     def test_automatic_pipeline(self):
         from unittest.mock import patch
         from core.llm.providers import API_KEY_ENV_VARS
-        from experiments.acl.acl_batch import run_batch
+        from experiments.acl.runner.acl_batch import run_batch
         if __package__:
             from .test_acl_generation import Synthetic
         else:
@@ -90,7 +89,7 @@ class MeasurementTests(unittest.TestCase):
             run(*args, **kwargs, provider_for=lambda f: Fake(f, history, False))
         with (TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()),
               patch.dict("os.environ", {v: "test" for v in API_KEY_ENV_VARS.values()}),
-              patch("experiments.acl.measure_batch.run", side_effect=score)):
+              patch("experiments.acl.runner.measure_batch.run", side_effect=score)):
             folder = Path(tmp)
             def launch(rounds, measure):
                 run_batch("pilot", assignment="M1", condition="E0", rounds=rounds,
@@ -104,13 +103,13 @@ class MeasurementTests(unittest.TestCase):
             launch(2, True)
             self.assertEqual((panel.n, len(history)), (17, 14))
 
-            from experiments.acl.analyse_results import analyse
+            from experiments.acl.analysis.analyse_results import analyse
             import csv
             def exported(name):
                 with (folder / (name + ".csv")).open(encoding="utf-8-sig", newline="") as handle:
                     return list(csv.DictReader(handle))
-            from experiments.acl import acl_batch
-            from experiments.acl.measure_batch import summary
+            from experiments.acl.runner import acl_batch
+            from experiments.acl.runner.measure_batch import summary
             with patch.object(acl_batch, "STUDY_DIR", folder):
                 runs = acl_batch.runs_dir("pilot")
                 runs.mkdir(parents=True)
@@ -125,17 +124,12 @@ class MeasurementTests(unittest.TestCase):
             original = {p: p.read_bytes() for p in folder.glob("*.json")}
             analyse("pilot", folder, grid=True)
             self.assertEqual(len(exported("pilot_grid_status")), 9)
-            self.assertEqual(len(exported("pilot_grid_runs")), 6)
-            self.assertEqual(len(exported("pilot_grid_items")), 5)
-            self.assertEqual(len(exported("pilot_grid_paired")), 2)
-            self.assertTrue(exported("pilot_grid_overview"))
-            self.assertEqual({r["analysis"] for r in exported("pilot_grid_runs")}, {"r1_reviews", "r2_combined"})
-            self.assertEqual({r["analysis"] for r in exported("pilot_grid_supplementary")},
-                             {"r2_reviews", "r2_revisions"})
-            self.assertEqual({r["comparison"] for r in exported("pilot_grid_paired")},
-                             {"r2_combined_minus_r1_reviews"})
+            rows = exported("pilot_grid_runs")
+            self.assertEqual(len(rows), 12)
+            self.assertEqual({r["analysis"] for r in rows},
+                             {"r1_reviews", "r2_combined", "r2_reviews", "r2_revisions"})
+            self.assertEqual({r["judge"] for r in rows}, {"judge_a", "judge_b", "agreed"})
             self.assertEqual(original, {p: p.read_bytes() for p in folder.glob("*.json")})
-            self.assertEqual(len(exported("pilot_grid_usage")), 3)
             run_batch("production", assignment="M1", condition="E0", rounds="both", limit=2,
                       output=folder, live=True, client=panel)
             for block in ("B01", "B02"):
@@ -144,8 +138,7 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(len([r for r in exported("measurement_summary") if r["mode"] == "production"]), 4)
             analyse("production", folder)
             self.assertEqual(len(exported("production_status")), 180)
-            self.assertEqual(len(exported("production_runs")), 12)
-            self.assertEqual(len(exported("production_diagnostics")), 2)
+            self.assertEqual(len(exported("production_runs")), 24)
             # Reversal uses the original block, never samples a new panel or copies labels.
             with patch.object(acl_batch, "execute", side_effect=AssertionError("unexpected generation")):
                 for mode, n in (("pilot", 1), ("production", 2)):
@@ -160,13 +153,12 @@ class MeasurementTests(unittest.TestCase):
                     self.assertFalse(run_batch(mode, live=True, **opts))
                     self.assertEqual(len(history), start + 14 * n)
                     analyse(mode, folder)
-                    comparisons = exported(mode + "_judge_order")
-                    self.assertEqual(len(comparisons), 4 * n)
-                    self.assertEqual({x["assessor"] for x in comparisons}, {"Google", "Anthropic"})
-                    self.assertTrue(all(float(x["coverage_delta_pp"]) == 0 for x in comparisons))
-                    self.assertEqual({r["ordering"] for r in exported(mode + "_overview")},
-                                     {"original", "reversed"})
-                    self.assertEqual(len({r["deliberation"] for r in exported(mode + "_runs")}), n)
+                    results = exported(mode + "_runs")
+                    self.assertEqual({r["ordering"] for r in results}, {"original", "reversed"})
+                    self.assertEqual(len({r["deliberation"] for r in results}), n)
+                    self.assertEqual({r["model_a"] for r in results}, {"Google", "Anthropic"})
+                    self.assertEqual(len(results), 24 * n)
+                    self.assertEqual(len({r["coverage"] for r in results if r["judge"] == "judge_a"}), 1)
             for p, content in original.items():
                 self.assertEqual(p.read_bytes(), content)
             for suffix in ("", "-R2"):
@@ -187,24 +179,6 @@ class MeasurementTests(unittest.TestCase):
             damaged.write_text(json.dumps(result), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Different openings"):
                 analyse("pilot", folder)
-
-    def test_analysis_aggregation(self):
-        from experiments.acl.analyse_results import overview, usage_rows, RATES
-        from collections import defaultdict
-        tables = defaultdict(list)
-        for loss in (0.2, 0.8, None):
-            tables["runs"].append(dict.fromkeys(RATES, loss) | dict(analysis="r1_reviews", judge="judge_a",
-                                   panel="OpenAI", condition="E1", assignment="M1"))
-        row = next(overview(tables))
-        self.assertEqual((row["pairs"], row["defined"], row["mean"]), (3, 2, 0.5))
-        call = dict(model="example", usage=dict(input_tokens=100, output_tokens=50))
-        records = [dict(calls=[call])]
-        self.assertEqual(next(usage_rows(records, {"example": (1, 2)}))["estimated_usd"], 0.0002)
-        self.assertIsNone(next(usage_rows(records, {}))["estimated_usd"])
-
-    def test_diversity_extremes(self):
-        self.assertAlmostEqual(vendi([[1, 0], [1, 0]]), 0.5)
-        self.assertAlmostEqual(vendi([[1, 0], [0, 1]]), 1.0)
 
     def test_label_chunks_keep_ids(self):
         items = {str(i): {"point": "A"} for i in range(41)}
@@ -265,7 +239,7 @@ class MeasurementTests(unittest.TestCase):
             batch()
             self.assertEqual(len(history), 11)
             self.assertEqual(original, source.read_bytes())
-            from experiments.acl.acl_batch import digest
+            from experiments.acl.runner.acl_batch import digest
             paired = fixture()
             paired["setup"].update(paired_with=RID, source_hash=digest(fixture()), rounds=2)
             paired["run_id"] += "-R2"
@@ -281,7 +255,7 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(revised["metrics"]["judge_a"]["loss"], 0)
             self.assertEqual(revised["metrics"]["judge_a"]["engagement"], 0.75)
             self.assertEqual(revised["review_only_metrics"]["judge_a"]["engagement"], 0.5)
-            from experiments.acl.measure_batch import summary
+            from experiments.acl.runner.measure_batch import summary
             old = dict(revised)
             old["combined_metrics"] = old["metrics"]
             old["metrics"] = old.pop("revision_only_metrics")
@@ -327,8 +301,8 @@ class MeasurementTests(unittest.TestCase):
                       {"A": "text"})
 
     def test_empty_inventory_retries(self):
-        from experiments.acl.measure_batch import process
-        from experiments.acl.measurement import RetryableResponseError
+        from experiments.acl.runner.measure_batch import process
+        from experiments.acl.runner.measurement import RetryableResponseError
 
         class EmptyInventory(Fake):
             def _request(self, *args, **kwargs):
@@ -357,7 +331,7 @@ class MeasurementTests(unittest.TestCase):
                                  [i < 2 for i in range(empty_count)])
 
     def test_automatic_quote_retry(self):
-        from experiments.acl.measure_batch import process
+        from experiments.acl.runner.measure_batch import process
         history = []
         class Once(Fake):
             def _request(self, *args, **kwargs):
@@ -373,8 +347,8 @@ class MeasurementTests(unittest.TestCase):
             self.assertTrue(out["failures"][0]["automatic_retry"])
 
     def test_automatic_label_retries(self):
-        from experiments.acl.measure_batch import process
-        from experiments.acl.measurement import ResponseIDError, index
+        from experiments.acl.runner.measure_batch import process
+        from experiments.acl.runner.measurement import ResponseIDError, index
         for defect in ("missing", "duplicate", "unknown", "blank rationale"):
             history = []
             class Once(Fake):
@@ -404,7 +378,7 @@ class MeasurementTests(unittest.TestCase):
 
     def test_parallel_retry(self):
         from threading import Barrier
-        from experiments.acl.measure_batch import process
+        from experiments.acl.runner.measure_batch import process
         history = []
         gate = Barrier(2, timeout=5)
         class Parallel(Fake):
@@ -430,7 +404,7 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(len({c["call_id"] for c in resumed["calls"]}), 11)
 
     def test_capitalized_origin_excerpt(self):
-        from experiments.acl.measurement import origin_quoted, quoted
+        from experiments.acl.runner.measurement import origin_quoted, quoted
         text = "For us, the question is whether staff can read a monitor."
         self.assertTrue(origin_quoted("The question is whether staff", text))
         self.assertFalse(quoted("The question is whether staff", text))
@@ -455,7 +429,7 @@ class MeasurementTests(unittest.TestCase):
                 inventory([row], {"Parents": invalid})
 
     def test_origin_formatting(self):
-        from experiments.acl.measurement import origin_quoted
+        from experiments.acl.runner.measurement import origin_quoted
         self.assertTrue(origin_quoted('“The staff’s follow-up.”', "• **THE STAFF's** follow‑up."))
         self.assertTrue(origin_quoted("Staff training.", "## Staff Training\n"))
         self.assertTrue(origin_quoted("long term support", "Long-term support"))
@@ -463,7 +437,7 @@ class MeasurementTests(unittest.TestCase):
             self.assertFalse(origin_quoted(excerpt, "**Staff** agree on 1.5 ppm."))
 
     def test_markdown_quote_matching(self):
-        from experiments.acl.measurement import quoted
+        from experiments.acl.runner.measurement import quoted
         for marker in ("**", "__", "*", "_", chr(96)):
             source = f"{marker}Child care organizations{marker} are responsible for maintenance."
             self.assertTrue(quoted("Child care organizations are responsible", source))
@@ -477,9 +451,9 @@ class MeasurementTests(unittest.TestCase):
                       {"A": "**Pay** staff", "B": "Other"})
 
     def test_recover_multiple_citations(self):
-        from experiments.acl.measure_batch import process, protocol_hash
-        from experiments.acl.acl_batch import digest
-        from experiments.acl.measurement import VERSION
+        from experiments.acl.runner.measure_batch import process, protocol_hash
+        from experiments.acl.runner.acl_batch import digest
+        from experiments.acl.runner.measurement import VERSION
         src = fixture()
         row = dict(point="Staff", qualifier="", origins=[
             dict(role="Parents", quote="Pay staff."), dict(role="Parents", quote="Shared point.")])

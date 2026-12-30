@@ -1,0 +1,15 @@
+/archive/
+/results/
+/results_old/
+/pilot/
+/logs/
+/pilot results/
+/production/*
+!/production/analysis/
+/production/analysis/*
+!/production/analysis/results.csv
+!/production/analysis/groups.csv
+!/production/analysis/judges.csv
+!/production/analysis/checks.csv
+!/production/analysis/fig1_omissions.png
+!/production/analysis/fig2_stakeholders.png

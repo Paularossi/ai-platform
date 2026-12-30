@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.llm.providers import LLMProvider
-from experiments.acl.acl_batch import load_config, run_batch, schedule
+from experiments.acl.runner.acl_batch import load_config, run_batch, schedule
 
 
 class Synthetic(LLMProvider):
@@ -43,10 +43,10 @@ class Synthetic(LLMProvider):
 class BatchTests(unittest.TestCase):
     def test_streamlit_cli_share_mode_results(self):
         from streamlit.testing.v1 import AppTest
-        from experiments.acl import acl_batch
+        from experiments.acl.runner import acl_batch
         with (patch.object(acl_batch, "STUDY_DIR", self.folder),
               patch.dict("os.environ", OPENAI_API_KEY="synthetic"),
-              patch("experiments.acl.protocol.get_provider", return_value=self.client)):
+              patch("experiments.acl.runner.protocol.get_provider", return_value=self.client)):
             app = AppTest.from_file(str(acl_batch.ROOT / "app/Main.py"), default_timeout=30).run()
             self.assertFalse(app.exception)
             app.number_input[0].set_value(1).run()
@@ -72,7 +72,7 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(app.selectbox(key="acl_result").value, "pilot-B01-M1-E0-R2.json")
             self.assertEqual(self.client.n, 28)
             with (patch.dict("os.environ", ANTHROPIC_API_KEY="test", GOOGLE_API_KEY="test", GEMINI_API_KEY="test"),
-                  patch("experiments.acl.measure_batch.run") as score):
+                  patch("experiments.acl.runner.measure_batch.run") as score):
                 app.radio(key="acl_rounds").set_value("both").run()
                 app.button(key="acl_start").click().run()
                 self.assertFalse(app.exception)
@@ -123,7 +123,7 @@ class BatchTests(unittest.TestCase):
             run_batch("pilot", assignment="M1", condition="E0", output=self.folder,
                       rounds=2, fresh=True, live=True, panel_workers=2, retry=retry)
         with (patch.dict("os.environ", OPENAI_API_KEY="test"),
-              patch("experiments.acl.protocol.get_provider", return_value=Panel()),
+              patch("experiments.acl.runner.protocol.get_provider", return_value=Panel()),
               redirect_stdout(io.StringIO())):
             with self.assertRaisesRegex(RuntimeError, "interrupted"):
                 launch(False)
